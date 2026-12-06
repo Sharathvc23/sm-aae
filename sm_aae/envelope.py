@@ -550,7 +550,9 @@ def order_chain(
     Accepts envelopes in any order; returns them genesis-first, or ``None``
     unless they form exactly one intact chain. Rejected: any invalid envelope,
     more than one agent represented (a ``prev_hash`` reaching into another
-    agent's chain is a foreign-chain splice), zero or multiple genesis
+    agent's chain is a foreign-chain splice), envelopes signed by more than one
+    key (every ``pubkey`` must be the same key, under every policy, including
+    ``"classical"``), zero or multiple genesis
     envelopes, a ``prev_hash`` naming no present envelope (a gap, including a
     deleted interior link), two envelopes sharing a predecessor (a fork), or
     duplicates. An empty list is the empty chain.
@@ -585,6 +587,11 @@ def order_chain(
         ):
             return None
     if len({str(e["agent_id"]) for e in envelopes}) != 1:
+        return None
+    # One signer: every member must be signed by the same Ed25519 key, compared
+    # as key bytes (the hex may differ in case). ``agent_id`` is a label the
+    # issuer writes, so matching it is not enough.
+    if len({bytes.fromhex(str(e["pubkey"])) for e in envelopes}) != 1:
         return None
     by_hash: dict[str, Envelope] = {}
     for env in envelopes:

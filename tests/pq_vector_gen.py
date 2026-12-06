@@ -111,9 +111,8 @@ ISSUER_KEY = Ed25519PrivateKey.from_private_bytes(ISSUER_SEED)
 ISSUER_PUB = ISSUER_KEY.public_key().public_bytes_raw()
 #: What a binding store is keyed by: the did:key of the envelope's Ed25519 key.
 SUBJECT = did_key(SigAlg.ED25519, ISSUER_PUB)
-OTHER_ISSUER_PUB = (
-    Ed25519PrivateKey.from_private_bytes(OTHER_ISSUER_SEED).public_key().public_bytes_raw()
-)
+OTHER_ISSUER_KEY = Ed25519PrivateKey.from_private_bytes(OTHER_ISSUER_SEED)
+OTHER_ISSUER_PUB = OTHER_ISSUER_KEY.public_key().public_bytes_raw()
 OTHER_SUBJECT = did_key(SigAlg.ED25519, OTHER_ISSUER_PUB)
 
 # ML-DSA-65 keys from fixed 32-byte seeds (FIPS 204 key generation from a seed is
@@ -155,6 +154,7 @@ def body(
     outcome: str,
     issued_at: str,
     prev_hash: str | None = None,
+    pubkey: bytes = ISSUER_PUB,
 ) -> dict:
     """An unsigned envelope: seven members, no ``sig``."""
     return {
@@ -164,23 +164,29 @@ def body(
         "outcome": outcome,
         "prev_hash": prev_hash,
         "issued_at": issued_at,
-        "pubkey": ISSUER_PUB.hex(),
+        "pubkey": pubkey.hex(),
     }
 
 
-def ed_sign(envelope: dict) -> dict:
+def ed_sign(envelope: dict, key: Ed25519PrivateKey = ISSUER_KEY) -> dict:
     """(Re)compute ``sig`` over the envelope as it stands."""
     envelope.pop("sig", None)
-    envelope["sig"] = ISSUER_KEY.sign(canonical(envelope)).hex()
+    envelope["sig"] = key.sign(canonical(envelope)).hex()
     return envelope
 
 
-def hybrid_sign(envelope: dict, *, include_pub: bool = True) -> dict:
+def hybrid_sign(
+    envelope: dict,
+    *,
+    include_pub: bool = True,
+    pq: Signer = PQ,
+    key: Ed25519PrivateKey = ISSUER_KEY,
+) -> dict:
     """SPEC §7.3: ML-DSA over the body with the unsigned container, then Ed25519."""
     params = envelope["action"]["params"]
-    params[PARAMS_KEY] = prepare_container(PQ, include_pub=include_pub)
-    params[PARAMS_KEY] = complete_container(params[PARAMS_KEY], PQ, canonical(envelope))
-    return ed_sign(envelope)
+    params[PARAMS_KEY] = prepare_container(pq, include_pub=include_pub)
+    params[PARAMS_KEY] = complete_container(params[PARAMS_KEY], pq, canonical(envelope))
+    return ed_sign(envelope, key)
 
 
 def hybrid_sign_entry(envelope: dict, entry: dict) -> dict:
@@ -256,6 +262,7 @@ def emit(
     pq_variants: dict | None = None,
     signing_input: bool = True,
     expected_chain: dict | None = None,
+    expected_chain_0_1_0: list[int] | None = None,
     private_keys: dict | None = None,
 ) -> dict:
     """Write one vector. ``build`` returns ``{"envelope": ...}`` (and optionally
@@ -291,6 +298,8 @@ def emit(
     if "chain" in material:
         vector["chain"] = material["chain"]
         vector["expected_chain"] = expected_chain
+        if expected_chain_0_1_0 is not None:
+            vector["expected_chain_0_1_0"] = expected_chain_0_1_0
     path.write_text(json.dumps(vector, indent=2) + "\n", encoding="utf-8")
     print(f"  {kept:6} {path.name}")
     return vector
@@ -724,6 +733,66 @@ def pq_11(force: bool) -> None:
     )
 
 
+def pq_12(force: bool) -> None:
+    def build() -> dict:
+        first = hybrid_sign(
+            body("read", "doc/3", {}, "rule:read-allow", "authorized", "2026-12-06T12:00:00+00:00")
+        )
+        second = hybrid_sign(
+            body(
+                "read",
+                "doc/4",
+                {},
+                "rule:read-allow",
+                "authorized",
+                "2026-12-06T12:01:00+00:00",
+                envelope_hash(first),
+            )
+        )
+        tip = hybrid_sign(
+            body(
+                "spend",
+                "treasury",
+                {"amount": 40},
+                "rule:spend-limit",
+                "authorized",
+                "2026-12-06T12:02:00+00:00",
+                envelope_hash(second),
+                pubkey=OTHER_ISSUER_PUB,
+            ),
+            pq=PQ_OTHER,
+            key=OTHER_ISSUER_KEY,
+        )
+        return {"envelope": tip, "chain": [tip, first, second]}
+
+    emit(
+        "pq-12-chain-foreign-key-tip",
+        force=force,
+        build=build,
+        description=(
+            "Two hybrid envelopes of agent-1 signed by the issuer, then a third that "
+            "carries the same agent_id and links to the second, but is signed by the "
+            "other signer's Ed25519 and ML-DSA keys ('envelope'). The verifier's key "
+            "resolver holds one ML-DSA key per signer, so each envelope verifies on its "
+            "own under every policy. A chain is signed by one key (SPEC.md §4), so the "
+            "set is rejected under every policy: 'expected_chain' is null throughout. "
+            "'expected_chain_0_1_0' is the order the 0.1.0 verifier gave, before the "
+            "rule."
+        ),
+        spec_ref="SPEC.md §4, §7.4",
+        expected_outcome="verify_pass",
+        expected_pq=_both(_verified("resolver")),
+        pq_public_keys={SUBJECT: [PQ_PUB], OTHER_SUBJECT: [PQ_OTHER_PUB]},
+        expected_chain={"classical": None, "auto": None, "pq-required": None},
+        expected_chain_0_1_0=[1, 2, 0],
+        private_keys={
+            "issuer": OTHER_ISSUER_SEED.hex(),
+            "pq_issuer": PQ_OTHER_SEED.hex(),
+            "other_issuer": ISSUER_SEED.hex(),
+        },
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
     if any(a not in ("--force",) for a in args):
@@ -732,9 +801,10 @@ def main(argv: list[str] | None = None) -> int:
     force = "--force" in args
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     print(f"Post-quantum signature vectors in {OUTPUT_DIR}\n")
-    for write in (pq_01, pq_02, pq_03, pq_04, pq_05, pq_06, pq_07, pq_08, pq_09, pq_10, pq_11):
+    writers = (pq_01, pq_02, pq_03, pq_04, pq_05, pq_06, pq_07, pq_08, pq_09, pq_10, pq_11, pq_12)
+    for write in writers:
         write(force)
-    print("\nDone. 11 vectors.")
+    print(f"\nDone. {len(writers)} vectors.")
     return 0
 
 

@@ -23,6 +23,9 @@ agent's unique causal order and rejects the set on:
 - a **fork** — two envelopes claiming the same predecessor;
 - a **foreign-chain splice** — a `prev_hash` reaching into another agent's chain
   (more than one `agent_id` in the set);
+- **more than one signing key** — every envelope of a chain must carry the same
+  `pubkey`, under every policy. `agent_id` is a label the issuer writes, so a
+  matching `agent_id` does not make envelopes signed by different keys one chain;
 - **duplicates**, or **zero/multiple genesis** envelopes.
 
 Because `prev_hash` commits to the predecessor's full signed bytes, swapping a
@@ -30,14 +33,15 @@ signature anywhere breaks every later link.
 
 ## What it does NOT defend — stated boundaries
 
-**Key pinning is out of scope.** Chain integrity is by *hash commitment*, not by
-binding an agent to a fixed key. An envelope self-verifies against its own
-embedded `pubkey`; `order_chain` does not check that an agent used the same key
-throughout. Catching an agent that re-signs its own *latest* envelope under a
-fresh key requires an external "expected key for this agent" check — an identity
-layer's responsibility, deliberately not this library's. Interior and foreign
-tampering are still caught (they break hash links); a re-signed tip under a new
-key is not, by design.
+**Binding an agent to a key is out of scope.** Chain integrity is by *hash
+commitment* and by one signing key per chain: `order_chain` rejects a set whose
+envelopes carry different `pubkey` values. It does not say which key an agent
+*should* have. An envelope self-verifies against its own embedded `pubkey`, so a
+whole chain under some other key is a well-formed chain of that other signer.
+Deciding that a chain labelled with an `agent_id` must be signed by a particular
+key requires an external "expected key for this agent" check — an identity
+layer's responsibility, deliberately not this library's. A consequence of the
+one-key rule: an agent that rotates its Ed25519 key starts a new chain.
 
 **Replay of a valid envelope.** An envelope is a record of a decision that was
 made; presenting it again is not forgery. Consumers that derive side effects from

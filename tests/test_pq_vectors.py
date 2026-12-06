@@ -29,6 +29,8 @@ WAYS TO GET A WRONG ANSWER WITHOUT AN EXCEPTION (each has a test)
   2. the same input giving different bytes than 0.1.0    -> ``test_plain_*``
   3. a chain that orders under ``pq-required`` although one envelope has no
      post-quantum signature                              -> ``test_chain_vector``
+  4. a chain that orders although one envelope is signed by another key, each
+     envelope being valid on its own          -> ``test_foreign_key_chain_vector*``
 
 Order: failures and compatibility first, the accepted paths last.
 """
@@ -161,7 +163,7 @@ def test_plain_chain_orders_as_before() -> None:
 
 
 def test_profile_corpus_is_present_and_marked() -> None:
-    assert len(PQ_VECTOR_PATHS) == 11
+    assert len(PQ_VECTOR_PATHS) == 12
     for path in PQ_VECTOR_PATHS:
         v = load_vector(path)
         assert v["id"] == path.stem
@@ -249,7 +251,7 @@ def test_signing_input_digests() -> None:
         assert message.startswith(PQ_PROFILE.encode("ascii") + b"\x00")
         assert hashlib.sha256(message).hexdigest() == v["pq_signing_input_sha256"]
         seen += 1
-    assert seen == 7
+    assert seen == 8
 
 
 def test_vector_key_material_rebuilds_the_keys() -> None:
@@ -296,3 +298,43 @@ def test_chain_vector() -> None:
     forged[0]["action"]["params"][PQ_PARAMS_KEY]["signatures"][0]["sig"] = "AAAA"
     assert envelope_hash(forged[0]) != forged[1]["prev_hash"]
     assert order_chain(forged, pq_policy="classical") is None
+
+
+def _foreign_key_vector() -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    v = load_vector(PQ_VECTORS_DIR / "pq-12-chain-foreign-key-tip.json")
+    assert v["id"] == "pq-12-chain-foreign-key-tip"
+    assert v["expected_chain"] == {"classical": None, "auto": None, "pq-required": None}
+    return v, v["chain"]
+
+
+def test_foreign_key_chain_vector_is_one_agent_two_keys() -> None:
+    v, chain = _foreign_key_vector()
+    assert len({e["agent_id"] for e in chain}) == 1
+    assert len({e["pubkey"] for e in chain}) == 2
+    assert v["envelope"] in chain
+    assert v["envelope"]["pubkey"] != chain[1]["pubkey"]
+
+
+def test_foreign_key_chain_vector_without_the_extension() -> None:
+    """The verdict changed on purpose: 0.1.0 ordered the set, this release does not."""
+    v, chain = _foreign_key_vector()
+    assert released.order_chain(chain) == [chain[i] for i in v["expected_chain_0_1_0"]]
+    assert order_chain(chain, pq_policy="classical") is None
+    assert all(verify_envelope(e, pq_policy="classical") for e in chain)
+
+
+def test_foreign_key_chain_vector() -> None:
+    require_pq()
+    v, chain = _foreign_key_vector()
+    resolver = vector_resolver(v)
+    for policy in NON_CLASSICAL_POLICIES:
+        # Every envelope verifies on its own, under a key trusted for its signer ...
+        for env in chain:
+            res = verify_envelope_detailed(env, pq_policy=policy, pq_key_resolver=resolver)
+            assert res.ok and res.pq_key_source == "resolver", res
+        # ... and the set is still not one chain.
+        assert order_chain(chain, pq_policy=policy, pq_key_resolver=resolver) is None
+    # Without the foreign tip the issuer's own envelopes form a chain.
+    own = [e for e in chain if e != v["envelope"]]
+    assert len(own) == 2
+    assert order_chain(own, pq_policy="pq-required", pq_key_resolver=resolver) == own

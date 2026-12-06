@@ -13,8 +13,9 @@ interpreter that has an old release installed and nothing of this checkout::
 It uses only what that release exports. Every vector in
 ``vectors/aae/0.1-pq-signatures/`` states ``expected_outcome``, the verdict of a
 verifier that does not implement the extension; every envelope of
-``vectors/aae/0.1/envelopes.json`` must verify; the chain vector must order as
-``expected_chain["classical"]`` says.
+``vectors/aae/0.1/envelopes.json`` must verify; a chain vector must order as
+``expected_chain_0_1_0`` says where it has that member (a set whose verdict
+changed after 0.1.0), and as ``expected_chain["classical"]`` says otherwise.
 
 Exit status: 0 when every verdict matches, 1 otherwise, 2 when the interpreter is
 not running the release it was asked to check.
@@ -64,7 +65,7 @@ def main(argv: list[str]) -> int:
         results.append(_check(path.name, got is want, f"verify_envelope -> {got}, want {want}"))
         if "chain" in doc:
             chain = doc["chain"]
-            order = doc["expected_chain"]["classical"]
+            order = doc.get("expected_chain_0_1_0", doc["expected_chain"]["classical"])
             expected = None if order is None else [chain[i] for i in order]
             ordered = order_chain(list(chain))
             results.append(_check(f"{path.name} chain", ordered == expected, "order differs"))

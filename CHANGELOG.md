@@ -69,7 +69,7 @@ issuing is byte-for-byte what 0.1.0 produced.
   with `pq_signer` raises `PQUnavailableError`.
 - **Stored vectors.** `vectors/aae/0.1/envelopes.json`: plain envelopes written
   by the published 0.1.0 wheel, which this release reproduces byte for byte.
-  `vectors/aae/0.1-pq-signatures/`: eleven vectors for §7, each stating the verdict
+  `vectors/aae/0.1-pq-signatures/`: twelve vectors for §7, each stating the verdict
   of a verifier without the extension and, per policy and verifier
   configuration, of one with it. The 0.1.0 verifier's source is kept in the test
   suite and run against every hybrid envelope the tests issue.
@@ -80,7 +80,8 @@ issuing is byte-for-byte what 0.1.0 produced.
 
 ### Changed
 
-- `SPEC.md` is v0.2: §7 is new, and References is now §8. §3–§4 are unchanged.
+- `SPEC.md` is v0.2: §7 is new, and References is now §8. §3 is unchanged; §4
+  adds the rule that a chain is signed by one key (see Fixed).
 - Under the default policy `auto`, an envelope whose `params` has the reserved
   member is judged by §7: a value there that is not a valid container rejects
   the envelope, where 0.1.0 accepted any value. `pq_policy="classical"` gives
@@ -88,6 +89,10 @@ issuing is byte-for-byte what 0.1.0 produced.
 
 ### Fixed
 
+- `order_chain` requires every envelope of a chain to be signed by the same
+  Ed25519 key (`pubkey`, compared as key bytes), as well as to carry the same
+  `agent_id`, under every policy including `"classical"` (`SPEC.md` §4). A set
+  whose envelopes carry different keys is rejected; 0.1.0 ordered it.
 - `verify_envelope` and `order_chain` no longer raise on two kinds of hostile
   input; they return `False` / `None` as documented. An `outcome` that is a JSON
   array or object raised `TypeError`, and `action.params` holding a value that
