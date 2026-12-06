@@ -37,9 +37,8 @@ member in `params`, and `order_chain` requires a chain to be signed by one key
   envelope is not byte-reproducible, because ML-DSA signing is randomized.
 - **`verify_envelope(candidate, *, pq_policy="auto", pq_key_resolver=None,
   pq_binding_store=None, pq_trust_inline_pub=False, pq_pin_new=False)`**, still
-  returning a `bool`, and the same keyword arguments, except `pq_pin_new`, on
-  `order_chain` (it only reads the store). The Ed25519 signature must verify
-  under every policy. Then:
+  returning a `bool`, and the same keyword arguments on `order_chain`. The
+  Ed25519 signature must verify under every policy. Then:
   - `"classical"` ignores the container, the resolver and the store;
   - `"auto"` (default) requires a container that can be checked to verify, and
     accepts one that cannot be checked on the Ed25519 signature;
@@ -57,6 +56,13 @@ member in `params`, and `order_chain` requires a chain to be signed by one key
   `pq_pin_new=True`, and then only after the envelope is accepted and only a key
   the resolver or an existing pin vouches for (an in-envelope key needs
   `pq_trust_inline_pub=True` too). An unknown `pq_policy` raises.
+- **Pins and chains.** In `order_chain`, a pin for the chain's signer applies
+  from its first hybrid envelope onward; the plain envelopes before it are
+  judged as if there were no pin, and a chain with no hybrid envelope is held to
+  the pin throughout. Enrolling a signer does not make the history it signed
+  before turning on ML-DSA fail as a chain. `order_chain(..., pq_pin_new=True)`
+  enrols the signer from the chain: it stages the pins, verifies every member
+  again under them, and writes them only if all are accepted (`SPEC.md` §7.7).
 - **`verify_envelope_detailed(...) -> VerifyResult`**: the same check, reporting
   `ok`, `stage` (`structure`, `signature`, `pq_signature`, `accepted`),
   `classical_ok`, `pq_present`, `pq_status` (`verified` / `failed` /

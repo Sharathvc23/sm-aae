@@ -85,6 +85,12 @@ carries, unless the verifier also opted in to trust on first use
 (`pq_trust_inline_pub`): otherwise a forger's first envelope would enrol the
 forger's key and lock the real signer out.
 
+In a chain, a pin applies from the signer's first hybrid envelope onward. The
+plain envelopes before it are protected by that hybrid envelope, whose
+`prev_hash` its post-quantum signature covers, not by a signature of their own:
+a forger cannot replace them, but a set of plain envelopes alone, with no hybrid
+envelope after them, gets no such protection and is held to the pin (rejected).
+
 **What it does NOT defend.**
 - **`auto` against an Ed25519 forger.** The default policy checks a post-quantum
   signature when one is present and can be checked. Someone who can forge the

@@ -73,12 +73,14 @@ def test_switches_must_be_bools_and_pinning_needs_a_store(hybrid: dict[str, Any]
     for value in (1, "yes", None, [True]):
         with pytest.raises(TypeError, match="pq_trust_inline_pub must be a bool"):
             order_chain([hybrid], pq_trust_inline_pub=value)  # type: ignore[arg-type]
-    # A chain only reads the store: there is no request to pin on `order_chain`.
-    with pytest.raises(TypeError, match="pq_pin_new"):
-        order_chain([hybrid], pq_pin_new=True)  # type: ignore[call-arg]
+    for value in (1, "yes", None, [True]):
+        with pytest.raises(TypeError, match="pq_pin_new must be a bool"):
+            order_chain([hybrid], pq_pin_new=value)  # type: ignore[arg-type]
     for policy in ("classical", *NON_CLASSICAL_POLICIES):
         with pytest.raises(ValueError, match="pq_pin_new needs pq_binding_store"):
             verify_envelope(hybrid, pq_policy=policy, pq_pin_new=True)
+        with pytest.raises(ValueError, match="pq_pin_new needs pq_binding_store"):
+            order_chain([hybrid], pq_policy=policy, pq_pin_new=True)
 
 
 def test_pq_signing_input_of_an_envelope_without_a_container_raises() -> None:

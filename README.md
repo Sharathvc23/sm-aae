@@ -140,8 +140,14 @@ signatures separately: `classical_ok`, `pq_present`, `pq_status` (`"verified"`,
 `"pinned"`, `"inline"` or `None`), `pq_pin_required`, and `pq_verified` (`True` /
 `False` / `None`). `ok=True` with `pq_status="not-checked"` means the envelope
 rests on its Ed25519 signature only. A post-quantum rejection has
-`stage == "pq_signature"`. `order_chain` takes the same `pq_*` arguments, except
-`pq_pin_new`, and applies them to every envelope of the chain.
+`stage == "pq_signature"`. `order_chain` takes the same `pq_*` arguments and
+applies them to every envelope of the chain, with one rule for pins: a pin
+applies from the signer's first hybrid envelope onward, so a signer's plain
+history before it still forms a chain once the signer is enrolled. A plain
+envelope of a pinned signer verified on its own is rejected under `auto`; verify
+history with `order_chain`. `order_chain(..., pq_pin_new=True)` enrols the signer
+from its chain and writes the pin only if every envelope of the chain is
+accepted under it.
 
 What to know before turning it on:
 

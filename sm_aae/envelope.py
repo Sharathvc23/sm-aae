@@ -554,6 +554,7 @@ def order_chain(
     pq_key_resolver: PQKeyResolver | None = None,
     pq_binding_store: BindingStore | None = None,
     pq_trust_inline_pub: bool = False,
+    pq_pin_new: bool = False,
 ) -> list[Envelope] | None:
     """Order one agent's envelopes into its unique causal chain, or ``None``.
 
@@ -562,10 +563,10 @@ def order_chain(
     more than one agent represented (a ``prev_hash`` reaching into another
     agent's chain is a foreign-chain splice), envelopes signed by more than one
     key (every ``pubkey`` must be the same key, under every policy, including
-    ``"classical"``), zero or multiple genesis
-    envelopes, a ``prev_hash`` naming no present envelope (a gap, including a
-    deleted interior link), two envelopes sharing a predecessor (a fork), or
-    duplicates. An empty list is the empty chain.
+    ``"classical"``), zero or multiple genesis envelopes, a ``prev_hash`` naming
+    no present envelope (a gap, including a deleted interior link), two
+    envelopes sharing a predecessor (a fork), or duplicates. An empty list is
+    the empty chain.
 
     Every envelope is verified with :func:`verify_envelope` under the ``pq_*``
     arguments given here, so under ``pq_policy="pq-required"`` a chain is intact
@@ -573,29 +574,130 @@ def order_chain(
     under a key the verifier trusts. Hybrid and plain envelopes chain together:
     ``prev_hash`` covers the full signed envelope either way.
 
-    There is no ``pq_pin_new`` here on purpose. The set is unordered, and a pin
-    made while walking it would change the verdict on the envelopes that come
-    after it in the list: the result would depend on the order they were given
-    in. ``pq_binding_store`` is only read. To enrol a signer's key, call
-    :func:`verify_envelope` with ``pq_pin_new=True`` on one envelope.
+    **A pin applies from the signer's first hybrid envelope onward.** When
+    ``pq_binding_store`` holds a pin for the chain's signer, every envelope from
+    the first one that carries a post-quantum container, in chain order, to the
+    end is held to the pin (``SPEC.md`` §7.7). The plain envelopes before it,
+    issued before the signer had an ML-DSA key, are judged as if there were no
+    pin: the hybrid envelope that follows them commits to them through
+    ``prev_hash``, under its post-quantum signature. A chain with no hybrid
+    envelope at all is held to the pin throughout, so for a pinned signer it is
+    rejected under ``"auto"``. Enrolling a signer therefore does not make the
+    history it signed before its first hybrid envelope fail as a chain. A plain
+    envelope of a pinned signer verified on its own with
+    :func:`verify_envelope` is still rejected: verify history as a chain.
+
+    ``pq_pin_new=True`` enrols the signer from the chain (it needs
+    ``pq_binding_store``). The verdict does not depend on it: the chain is first
+    judged against the store as it stands. Only when it is accepted are pins
+    staged, by verifying the envelopes from the first hybrid one onward, in
+    chain order, with pinning on; then every envelope of the chain is verified
+    again under the staged pins, and the pins are written only if all of them
+    are accepted. A chain the pins would make fail (a plain envelope after a
+    hybrid one, or a key rotated within the chain) writes nothing and keeps its
+    verdict. The same rules as for one envelope decide which key may be pinned:
+    only one the resolver or an existing pin vouches for, unless
+    ``pq_trust_inline_pub``. If another verifier pins a different key for the
+    signer while the chain is verified, the chain is rejected.
 
     Example::
 
         ordered = order_chain([env_b, env_a])
         assert ordered is not None and ordered[0]["prev_hash"] is None
     """
-    _check_pq_args(pq_policy, pq_key_resolver, pq_binding_store, pq_trust_inline_pub, False)
+    _check_pq_args(pq_policy, pq_key_resolver, pq_binding_store, pq_trust_inline_pub, pq_pin_new)
     if not envelopes:
         return []
+    # Structure and Ed25519 signature of each envelope first. The post-quantum
+    # check comes once the chain is built, because a pin applies by position.
     for candidate in envelopes:
-        if not verify_envelope(
-            candidate,
-            pq_policy=pq_policy,
-            pq_key_resolver=pq_key_resolver,
-            pq_binding_store=pq_binding_store,
-            pq_trust_inline_pub=pq_trust_inline_pub,
-        ):
+        if not verify_envelope(candidate, pq_policy="classical"):
             return None
+    chain = _link(envelopes)
+    if chain is None:
+        return None
+    keys = _ChainKeys(pq_policy, pq_key_resolver, pq_trust_inline_pub)
+    if not _held_to_pins(chain, keys, pq_binding_store):
+        return None
+    if not pq_pin_new or pq_binding_store is None:
+        return chain
+    return _pin_from_chain(chain, keys, pq_binding_store)
+
+
+@dataclass(frozen=True)
+class _ChainKeys:
+    """The post-quantum arguments of one :func:`order_chain` call, other than
+    the binding store, which depends on the envelope's position."""
+
+    policy: str
+    resolver: PQKeyResolver | None
+    trust_inline_pub: bool
+
+    def verify(
+        self, envelope: object, store: BindingStore | None, *, pin_new: bool = False
+    ) -> bool:
+        return verify_envelope(
+            envelope,
+            pq_policy=self.policy,
+            pq_key_resolver=self.resolver,
+            pq_binding_store=store,
+            pq_trust_inline_pub=self.trust_inline_pub,
+            pq_pin_new=pin_new,
+        )
+
+
+def _first_hybrid(chain: list[Envelope]) -> int:
+    """Index of the first envelope, in chain order, that carries the container;
+    ``0`` when none does (then a pin applies to every envelope)."""
+    for index, env in enumerate(chain):
+        if _pq.find_container(env)[0]:
+            return index
+    return 0
+
+
+def _held_to_pins(chain: list[Envelope], keys: _ChainKeys, store: BindingStore | None) -> bool:
+    """Verify every envelope of ``chain`` (genesis-first) under the policy, with
+    ``store`` applied from the first hybrid envelope onward, and without it
+    before."""
+    start = _first_hybrid(chain)
+    return all(keys.verify(env, store if i >= start else None) for i, env in enumerate(chain))
+
+
+def _pin_from_chain(
+    chain: list[Envelope], keys: _ChainKeys, store: BindingStore
+) -> list[Envelope] | None:
+    """Stage the pins an accepted ``chain`` would write, check that every member
+    is still accepted under them, then write them. See :func:`order_chain`."""
+    staged = _pq.StagedPins(store)
+    for env in chain[_first_hybrid(chain) :]:
+        if not keys.verify(env, cast("BindingStore", staged), pin_new=True):
+            return _without_pins(chain, keys, store, staged)
+    if not staged.pending:
+        return chain
+    # Every member, those before the one that staged a pin included, must be
+    # accepted under the staged pins; otherwise writing them would make this
+    # same chain fail the next time.
+    if not _held_to_pins(chain, keys, cast("BindingStore", staged)):
+        return _without_pins(chain, keys, store, staged)
+    return chain if staged.commit() is None else None
+
+
+def _without_pins(
+    chain: list[Envelope], keys: _ChainKeys, store: BindingStore, staged: _pq.StagedPins
+) -> list[Envelope] | None:
+    """Drop the staged pins and decide ``chain`` as without ``pq_pin_new``.
+
+    The chain was accepted against the store moments ago. If it is rejected now,
+    another verifier pinned a different key for the signer in between: the chain
+    is rejected. If it is still accepted, the staged pins were only inconsistent
+    with the chain itself, and nothing is pinned.
+    """
+    staged.discard()
+    return chain if _held_to_pins(chain, keys, store) else None
+
+
+def _link(envelopes: list[Envelope]) -> list[Envelope] | None:
+    """The unique genesis-first chain of verified ``envelopes``, or ``None``."""
     if len({str(e["agent_id"]) for e in envelopes}) != 1:
         return None
     # One signer: every member must be signed by the same Ed25519 key, compared

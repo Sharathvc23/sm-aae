@@ -498,6 +498,23 @@ class DeferredPins:
         return None
 
 
+class StagedPins(DeferredPins):
+    """:class:`DeferredPins` whose :meth:`get` answers with a held pin first.
+
+    Used by :func:`sm_aae.order_chain` to verify a whole chain as it would be
+    verified once the pins it stages are written, before writing any of them.
+    """
+
+    def get(self, subject: str) -> Any:
+        held = self._pending.get(subject)
+        return held if held is not None else self._store.get(subject)
+
+    @property
+    def pending(self) -> bool:
+        """Whether a pin is held and not yet written."""
+        return bool(self._pending)
+
+
 def _distrust_inline(
     checked: PQCheck,
     entries: Sequence[Any],

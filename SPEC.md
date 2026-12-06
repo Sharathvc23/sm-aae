@@ -373,7 +373,8 @@ its resolver or a pin vouches for it, or it has opted in to trust on first use
 (§7.7).
 
 **Chains.** A chain verifier (§4) applies one policy, with the same resolver and
-binding store, to every envelope of the set. A chain is signed by one Ed25519 key
+binding store, to every envelope of the set, except that a pin applies from the
+signer's first hybrid envelope onward (§7.7). A chain is signed by one Ed25519 key
 under every policy (§4), so a resolver and a pin are consulted for one signer
 throughout. Under `pq-required` a set that
 contains an envelope without a post-quantum signature verified under a trusted
@@ -484,6 +485,27 @@ then under `auto` as well as under `pq-required`:
 A store that holds no pin for the signer changes nothing. The store is not
 consulted under `classical`.
 
+*In a chain, a pin applies from the signer's first hybrid envelope onward.* A
+signer that turns on post-quantum signatures partway through its history has
+plain envelopes before its first hybrid one, and a pin would make each of them
+fail on its own. A chain verifier (§4) that has a pin for the chain's signer
+therefore applies it as follows, after the chain has been built from the set:
+
+- every envelope from the first one that carries the reserved member, in
+  genesis-first order, to the last, is held to the pin as above;
+- the envelopes before it are judged as if the store held no pin for the
+  signer. They are fixed by the hybrid envelope that follows them: its
+  `prev_hash` names its predecessor, which names its own, and so on, and that
+  hybrid envelope's `prev_hash` is covered by its verified post-quantum
+  signature. None of them can be replaced without the pinned ML-DSA key;
+- a chain in which no envelope carries the reserved member is held to the pin
+  throughout, so a pinned signer's chain is always anchored by at least one
+  envelope verified under the pinned key.
+
+The position is decided by the chain, never by `issued_at`. A single envelope has
+no position: a plain envelope of a pinned signer verified on its own is rejected
+under `auto`, as above. Verify such history as a chain.
+
 *Verification does not pin.* Checking an envelope reads the store and MUST NOT
 write to it. A pin is created only by an explicit act:
 
@@ -507,6 +529,18 @@ the request; the report says that no pin was written.
 **Pin last.** A pin is written only after every check of the verification has
 accepted the envelope. If another verification pinned a different key for the
 signer in the meantime, the envelope is rejected (`binding-mismatch`).
+
+**Pinning from a chain.** A request to pin made to a chain verifier does not
+change the verdict on the chain, which is reached first against the store as it
+stands. If the chain is accepted, the verifier stages the pins it would write by
+verifying the envelopes from the first hybrid one onward, in genesis-first order,
+under the rules above. It then verifies every envelope of the chain again, under
+the chain rules, as if the staged pins were written, and writes them only if all
+of them are accepted. A chain the staged pins would make fail (a plain envelope
+after a hybrid one, a change of ML-DSA key within the chain) writes nothing and
+keeps its verdict. If another verifier pins a different key for the signer while
+the chain is verified, the chain is rejected. Enrolling a signer from its chain
+in this way never makes that chain fail the next time it is verified.
 
 A key that was not verified is never pinned, and nothing is pinned from an
 envelope that is not accepted. One key per signer. Replacing a pinned key
@@ -691,9 +725,9 @@ In the reference library the extension needs the optional `pq` dependency
 - `verify_envelope(candidate, pq_policy="auto", pq_key_resolver=None,
   pq_binding_store=None, pq_trust_inline_pub=False, pq_pin_new=False)` applies
   §7.4 and §7.7 and returns the decision. `verify_envelope_detailed` takes the
-  same arguments and returns the report of §7.6. `order_chain` takes them too,
-  except `pq_pin_new`: it only reads the store, because a pin made while walking
-  an unordered set would make the result depend on the order of the set.
+  same arguments and returns the report of §7.6. `order_chain` takes them too
+  and applies the chain rules of §7.7; its `pq_pin_new` stages pins and writes
+  them only if every member of the chain is accepted under them.
   - `pq_key_resolver(issuer, alg, kid)` returns the raw public key bytes of a key
     the verifier trusts for `issuer` (`pq_subject(pubkey)` of the envelope being
     checked), or `None`. A resolver that cannot be called with three arguments
