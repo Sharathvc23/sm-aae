@@ -167,10 +167,13 @@ What to know before turning it on:
 - **Trusted keys, per signer.** `pq_key_resolver(issuer, alg, kid)` returns the
   raw ML-DSA public key the verifier trusts **for that signer** (`issuer` is
   `sm_aae.pq_subject(env["pubkey"])`), or `None`. A key trusted for one signer
-  never verifies another signer's envelope. It is asked for every signature and
-  wins over the envelope's own `pub`; when it returns `None`, the envelope's own
-  `pub` is not trusted in its place (`key-untrusted`). `pq_binding_store` holds one pinned
-  ML-DSA key per signer, looked up under `sm_aae.pq_subject(env["pubkey"])` (the
+  never verifies another signer's envelope. A resolver that holds one key per
+  signer (like the example above) rejects a genuine envelope signed with two or
+  more of that signer's ML-DSA keys; if your signers issue with several keys,
+  look keys up by `(issuer, kid)` and hold all of them. The resolver is asked
+  for every signature and wins over the envelope's own `pub`; when it returns
+  `None`, the envelope's own `pub` is not trusted in its place
+  (`key-untrusted`). `pq_binding_store` holds one pinned ML-DSA key per signer, looked up under `sm_aae.pq_subject(env["pubkey"])` (the
   `did:key` of the Ed25519 key, not `agent_id`). For a pinned signer, `auto` is
   as strict as `pq-required`. Verification never writes a pin unless
   `pq_pin_new=True`, and then only for a key the resolver or an existing pin

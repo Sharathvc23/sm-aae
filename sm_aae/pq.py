@@ -104,8 +104,13 @@ PQ_KEY_SOURCES = (PQ_KEY_RESOLVER, PQ_KEY_PINNED, PQ_KEY_INLINE)
 #: holds a key for the issuer and is asked about another ``kid`` should return
 #: the issuer's key all the same: the entry then fails (``kid-mismatch``) under
 #: ``auto`` as well as ``pq-required``. The simplest resolver, a map from issuer
-#: to that issuer's key, does exactly that. When it returns ``None``, the
-#: envelope's own ``pub`` is not trusted in its place (``key-untrusted``). If it
+#: to that issuer's key, does exactly that. It therefore rejects a genuine
+#: envelope that its signer signed with two or more ML-DSA keys (``issue_envelope``
+#: accepts several ``pq_signer``): the entry of the second key fails
+#: (``kid-mismatch``). A verifier whose signers issue with several keys needs a
+#: resolver that knows all of them, keyed by ``(issuer, kid)``. When it returns
+#: ``None``, the envelope's own ``pub`` is not trusted in its place
+#: (``key-untrusted``). If it
 #: raises, or returns anything but key bytes or ``None``, the envelope is
 #: rejected (``resolver-error``).
 PQKeyResolver = Callable[[str, str, str], bytes | None]

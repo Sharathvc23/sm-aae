@@ -657,8 +657,12 @@ keys of several signers MUST NOT accept, under any policy, an envelope under one
 signer's Ed25519 key as verified by another signer's ML-DSA key. A resolver
 that holds a key for the signer and is asked about another `kid` SHOULD return
 the signer's key all the same: the entry then fails (`kid-mismatch`) under
-`auto` as well as `pq-required`. A pin ties one ML-DSA key to one Ed25519 key in
-the same way.
+`auto` as well as `pq-required`. A consequence: a resolver that holds one key
+per signer rejects a genuine envelope whose signer signed it with two or more
+ML-DSA keys (§7.2 allows several entries), because the entry of the key it does
+not know fails. A verifier whose signers issue with several keys needs a resolver
+that holds all of them for that signer and looks them up by `(issuer, kid)`. A
+pin ties one ML-DSA key to one Ed25519 key in the same way.
 
 **Fail closed.** An entry the verifier cannot evaluate is not a verified
 signature. An unknown `alg`, a malformed or oversized container, a `pub` that

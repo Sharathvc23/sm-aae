@@ -805,3 +805,23 @@ def test_an_implementation_without_the_trust_rules_counts_as_missing(
             "not-checked",
         )
     assert copy.deepcopy(env) == env
+
+
+def test_a_one_key_per_signer_resolver_rejects_an_envelope_signed_with_two_keys(
+    needs_pq: None,
+) -> None:
+    """Documented (SPEC §7.10, ``PQKeyResolver``): a resolver that maps each
+    signer to one key answers that key for any ``kid``, so the entry of the
+    signer's second key fails. A resolver keyed by ``(issuer, kid)`` that holds
+    both keys accepts the same envelope."""
+    sk = new_key()
+    k65, k87 = pq_signer(), pq_signer("ml-dsa-87")
+    env = issue(sk, [k65, k87])
+    subject = pq_subject(pubkey_of(sk))
+    one_key = {subject: k65.public_key_bytes()}
+    res = verify_envelope_detailed(env, pq_key_resolver=lambda i, a, k: one_key.get(i))
+    assert (res.ok, res.pq_status, res.pq_reason) == (False, "failed", "kid-mismatch")
+    both = resolver_for(k65, k87, signed_by=sk)
+    for policy in NON_CLASSICAL_POLICIES:
+        res = verify_envelope_detailed(env, pq_policy=policy, pq_key_resolver=both)
+        assert res.ok and res.pq_key_source == "resolver", res
