@@ -24,3 +24,8 @@ use them verbatim and identically in every repo.** The source of truth for `ARP`
 | **envelope hash** | SHA-256 of the full signed envelope; the value a successor's `prev_hash` points at. |
 | **chain** | An agent's envelopes linked genesis-first by `prev_hash`. |
 | **gap / fork / foreign-chain splice** | The chain defects `order_chain` rejects. See [`THREATMODEL.md`](THREATMODEL.md). |
+| **hybrid envelope** | An envelope that also carries a post-quantum (ML-DSA) signature. Still eight fields. See [`SPEC.md`](SPEC.md) §7. |
+| **container** | The object holding the post-quantum signatures, stored under the reserved member `stellarminds.ai.hybrid_signatures` of `action.params`. |
+| **policy** (`pq_policy`) | What a verifier requires of the post-quantum signature: `classical`, `auto` or `pq-required`. |
+| **trusted key** | An ML-DSA key the verifier got from its own resolver or pin, not from the envelope. |
+| **pin** | A verifier's record that one ML-DSA key belongs to one Ed25519 key. |

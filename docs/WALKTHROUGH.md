@@ -7,6 +7,7 @@ tamper.
 
 ```bash
 pip install sm-aae          # runtime: cryptography only
+pip install 'sm-aae[pq]'    # optional: post-quantum signatures (section 6)
 # or, from a clone:
 pip install -e ".[dev]"
 ```
@@ -84,14 +85,53 @@ third = issue_envelope(
 assert order_chain([env, third]) is None   # 'refused' is missing between them
 ```
 
-## 6. Runnable examples
+## 6. Add a post-quantum signature (optional)
+
+With the `pq` extra (`pip install 'sm-aae[pq]'`) an envelope can carry an ML-DSA
+signature next to the Ed25519 one. It still has eight fields, and a verifier
+that knows nothing about it still accepts it.
+
+```python
+from sm_signing import SigAlg, generate_secret, load_signer
+from sm_aae import verify_envelope_detailed
+
+pq = load_signer(SigAlg.ML_DSA_65, generate_secret(SigAlg.ML_DSA_65))
+
+hybrid = issue_envelope(
+    sk, agent_id="agent-1", verb="read", resource="doc/3", params={},
+    policy_id="rule:read-allow", outcome="authorized",
+    prev_hash=envelope_hash(third), issued_at="2026-07-04T00:03:00+00:00",
+    pq_signer=pq,
+)
+assert len(hybrid) == 8 and verify_envelope(hybrid)
+
+result = verify_envelope_detailed(hybrid)
+# Accepted on Ed25519. The key is only in the envelope, so the post-quantum
+# signature is reported as not trusted, never as verified.
+assert result.ok and (result.pq_status, result.pq_reason) == ("not-checked", "key-untrusted")
+assert result.pq_key_source == "inline" and result.pq_verified is None
+
+# To require the signature, the verifier needs a key it already trusts for this
+# signer (the did:key of the envelope's Ed25519 pubkey):
+from sm_aae import pq_subject
+
+trusted = {pq_subject(hybrid["pubkey"]): pq.public_key_bytes()}
+assert verify_envelope(hybrid, pq_policy="pq-required",
+                       pq_key_resolver=lambda issuer, alg, kid: trusted.get(issuer))
+assert not verify_envelope(hybrid, pq_policy="pq-required")   # "pub" alone is not trust
+```
+
+[`SPEC.md`](../SPEC.md) §7 has the rules, and
+[`THREATMODEL.md`](../THREATMODEL.md) says what this does and does not defend.
+
+## 7. Runnable examples
 
 ```bash
 python examples/sign_and_verify.py      # issue, verify, show a tamper failing
 python examples/authorize_and_deny.py   # a small policy loop; refusals chained as receipts
 ```
 
-That is the whole surface: `issue_envelope`, `verify_envelope`, `envelope_hash`,
+That is the core surface: `issue_envelope`, `verify_envelope`, `envelope_hash`,
 `canonical_bytes`, `order_chain`. See [`SPEC.md`](../SPEC.md) for the normative
 format and [`THREATMODEL.md`](../THREATMODEL.md) for the guarantees and their
 boundaries.

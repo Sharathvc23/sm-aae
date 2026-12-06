@@ -1,0 +1,35 @@
+{
+  "id": "pq-09-container-stripped",
+  "description": "The container was removed from a hybrid envelope and nothing else was changed. The Ed25519 signature covers the container, so it no longer verifies: every verifier rejects the envelope, whether or not it implements the extension.",
+  "spec_ref": "SPEC.md \u00a77.3",
+  "profile": "pq-signatures",
+  "expected_outcome": "signature_fail",
+  "expected_pq": {
+    "auto": {
+      "outcome": "signature_fail"
+    },
+    "pq-required": {
+      "outcome": "signature_fail"
+    }
+  },
+  "private_keys": {
+    "issuer": "6161652d766563746f722d6973737565722d736565642d333262797465732121",
+    "pq_issuer": "6161652d766563746f722d70712d6973737565722d736565642d333262792121"
+  },
+  "envelope": {
+    "agent_id": "agent-1",
+    "action": {
+      "verb": "spend",
+      "resource": "treasury",
+      "params": {
+        "amount": 5
+      }
+    },
+    "policy_id": "rule:spend-limit",
+    "outcome": "authorized",
+    "prev_hash": null,
+    "issued_at": "2026-12-05T10:40:00+00:00",
+    "pubkey": "3844341f7d920f98ef6556690383bec9dbdad7a1522af9485d78889436909055",
+    "sig": "eaa76d7d09a065ba2e94f95e0e894a60faa1865f3c0fb4c2d65abe0b522e6c75e008a819f031fba90483a7b6444ebe9aca5d223b90c396363e81ecdd90cf2f00"
+  }
+}
