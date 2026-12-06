@@ -165,15 +165,28 @@ def test_attacker_supplied_pub_with_a_resolver(sk: str, pq: Signer, attacker: Si
     forger's key, which the resolver has never heard of."""
     forged = _forged_with(sk, attacker)
     res = verify_envelope_detailed(
-        forged, pq_policy="pq-required", pq_key_resolver=resolver_for(pq)
+        forged, pq_policy="pq-required", pq_key_resolver=resolver_for(pq, signed_by=sk)
     )
     _rejected(res, "key-untrusted", "not-checked")
     assert res.pq_key_source == "inline"
+    # Under `auto` too, an unknown key is not an inline key: accepted on Ed25519,
+    # and the post-quantum signature is reported as not trusted, never verified.
+    auto = verify_envelope_detailed(forged, pq_key_resolver=resolver_for(pq, signed_by=sk))
+    assert auto.ok and (auto.pq_status, auto.pq_reason, auto.pq_key_source) == (
+        "not-checked",
+        "key-untrusted",
+        "inline",
+    )
+    # Unless the caller explicitly trusts in-envelope keys.
+    tofu = verify_envelope_detailed(
+        forged, pq_key_resolver=resolver_for(pq, signed_by=sk), pq_trust_inline_pub=True
+    )
+    assert tofu.ok and (tofu.pq_status, tofu.pq_key_source) == ("verified", "inline")
     # Naming the genuine `kid` next to the forger's key does not help either.
     relabelled = forge(forged, sk, lambda env: entry(env).__setitem__("kid", kid_of(pq)))
     for policy in NON_CLASSICAL_POLICIES:
         res = verify_envelope_detailed(
-            relabelled, pq_policy=policy, pq_key_resolver=resolver_for(pq)
+            relabelled, pq_policy=policy, pq_key_resolver=resolver_for(pq, signed_by=sk)
         )
         _rejected(res, "key-conflict")
         assert res.pq_key_source == "resolver"
@@ -208,16 +221,18 @@ def test_trusting_inline_keys_is_an_explicit_opt_in(sk: str, attacker: Signer) -
 def test_the_resolver_is_consulted_even_when_pub_is_present(sk: str, pq: Signer) -> None:
     env = issue(sk, pq)
     assert "pub" in entry(env)
-    asked: list[tuple[str, str]] = []
+    asked: list[tuple[str, str, str]] = []
 
-    def resolver(alg: str, kid: str) -> bytes | None:
-        asked.append((str(alg), kid))
+    def resolver(issuer: str, alg: str, kid: str) -> bytes | None:
+        asked.append((issuer, alg, kid))
         return pq.public_key_bytes()
 
     for policy in NON_CLASSICAL_POLICIES:
         res = verify_envelope_detailed(env, pq_policy=policy, pq_key_resolver=resolver)
         assert res.ok and res.pq_key_source == "resolver"
-    assert asked == [("ml-dsa-65", kid_of(pq))] * 2
+    # Asked about THIS envelope's signer (the did:key of `pubkey`), with plain strings.
+    assert asked == [(pq_subject(env["pubkey"]), "ml-dsa-65", kid_of(pq))] * 2
+    assert all(type(part) is str for part in asked[0])
     # `classical` asks nobody.
     assert verify_envelope(env, pq_policy="classical", pq_key_resolver=resolver)
     assert len(asked) == 2
@@ -228,7 +243,7 @@ def test_a_resolver_that_disagrees_with_pub_rejects(sk: str, pq: Signer, attacke
     under the same ``kid``. ``pub`` must not win."""
     env = issue(sk, pq)
 
-    def other_key(alg: str, kid: str) -> bytes | None:
+    def other_key(issuer: str, alg: str, kid: str) -> bytes | None:
         return attacker.public_key_bytes()  # does not hash to `kid`
 
     for policy in NON_CLASSICAL_POLICIES:
@@ -239,7 +254,9 @@ def test_a_resolver_that_disagrees_with_pub_rejects(sk: str, pq: Signer, attacke
     # the entry names the genuine kid but carries the attacker's key.
     swapped = forge(env, sk, lambda e: entry(e).__setitem__("pub", pub_of(attacker)))
     for policy in NON_CLASSICAL_POLICIES:
-        res = verify_envelope_detailed(swapped, pq_policy=policy, pq_key_resolver=resolver_for(pq))
+        res = verify_envelope_detailed(
+            swapped, pq_policy=policy, pq_key_resolver=resolver_for(pq, signed_by=sk)
+        )
         _rejected(res, "key-conflict")
         assert res.pq_key_source == "resolver"
 
@@ -253,7 +270,7 @@ def test_a_resolver_that_answers_nonsense_rejects(sk: str, pq: Signer, answer: A
     env = issue(sk, pq)
     for policy in NON_CLASSICAL_POLICIES:
         res = verify_envelope_detailed(
-            env, pq_policy=policy, pq_key_resolver=cast(Any, lambda alg, kid: answer)
+            env, pq_policy=policy, pq_key_resolver=cast(Any, lambda issuer, alg, kid: answer)
         )
         _rejected(res, "resolver-error")
 
@@ -262,7 +279,7 @@ def test_a_resolver_that_fails_rejects_and_does_not_raise(sk: str, pq: Signer) -
     """A lookup that failed is not a lookup that found nothing: reading it as "no
     key" would turn a fault into an accepted, unchecked envelope."""
 
-    def boom(alg: str, kid: str) -> bytes | None:
+    def boom(issuer: str, alg: str, kid: str) -> bytes | None:
         raise ConnectionError("key service unreachable")
 
     for env in (issue(sk, pq), issue(sk, pq, include_pq_pub=False)):
@@ -275,29 +292,65 @@ def test_a_resolver_that_fails_rejects_and_does_not_raise(sk: str, pq: Signer) -
     assert verify_envelope(issue(sk), pq_key_resolver=boom) is True
 
 
-def test_a_resolver_is_a_set_of_keys_not_a_map_from_signers(needs_pq: None) -> None:
-    """SPEC §7.10. A resolver is asked for ``(alg, kid)`` and does not see who
-    signed, so with a resolver alone one trusted signer's ML-DSA key is accepted
-    under another signer's Ed25519 key. A pin ties one key to one signer."""
+def test_a_key_trusted_for_one_signer_never_verifies_another_signers_envelope(
+    needs_pq: None,
+) -> None:
+    """The resolver is issuer-aware. Two signers, Alice and Bob, each with an
+    ML-DSA key the verifier trusts for that signer only. An envelope under
+    Alice's Ed25519 key carries a valid ML-DSA signature made with Bob's key.
+    It must never come out as verified."""
     from sm_signing import InMemoryBindingStore
 
-    alice_sk, bob_pq, alice_pq = new_key(), pq_signer(), pq_signer()
-    both = resolver_for(alice_pq, bob_pq)
+    alice_sk, bob_sk = new_key(), new_key()
+    alice_pq, bob_pq = pq_signer(), pq_signer()
+    alice, bob = pq_subject(pubkey_of(alice_sk)), pq_subject(pubkey_of(bob_sk))
     crossed = issue(alice_sk, bob_pq)  # Alice's Ed25519 key, Bob's ML-DSA key
-    res = verify_envelope_detailed(crossed, pq_policy="pq-required", pq_key_resolver=both)
-    assert res.ok and res.pq_key_source == "resolver"
-    store = cast("BindingStore", InMemoryBindingStore())
-    pin(store, alice_sk, alice_pq)
+    successor = issue(alice_sk, alice_pq, prev_hash=envelope_hash(crossed))
+
+    # The simplest resolver, a map from each signer to its own key: asked about
+    # Alice, it answers with Alice's key, which is not the key the entry names.
+    own = {alice: alice_pq.public_key_bytes(), bob: bob_pq.public_key_bytes()}
+
+    def by_signer(issuer: str, alg: str, kid: str) -> bytes | None:
+        return own.get(issuer)
+
     for policy in NON_CLASSICAL_POLICIES:
-        res = verify_envelope_detailed(
-            crossed, pq_policy=policy, pq_key_resolver=both, pq_binding_store=store
+        res = verify_envelope_detailed(crossed, pq_policy=policy, pq_key_resolver=by_signer)
+        _rejected(res, "kid-mismatch")
+        assert res.pq_key_source == "resolver"
+        # The policy reaches the chain path too.
+        assert (
+            order_chain([successor, crossed], pq_policy=policy, pq_key_resolver=by_signer) is None
         )
-        _rejected(res, "binding-mismatch")
-    genuine = issue(alice_sk, alice_pq)
-    res = verify_envelope_detailed(
-        genuine, pq_policy="pq-required", pq_key_resolver=both, pq_binding_store=store
+
+    # An exact (issuer, alg, kid) resolver holding each key for its own signer:
+    # Bob's key is unknown for Alice. Never verified; pq-required rejects, auto
+    # accepts on Ed25519 and says the post-quantum signature is not trusted.
+    alice_keys = resolver_for(alice_pq, signed_by=alice_sk)
+    bob_keys = resolver_for(bob_pq, signed_by=bob_sk)
+
+    def exact(issuer: str, alg: str, kid: str) -> bytes | None:
+        return alice_keys(issuer, alg, kid) or bob_keys(issuer, alg, kid)
+
+    _rejected(
+        verify_envelope_detailed(crossed, pq_policy="pq-required", pq_key_resolver=exact),
+        "key-untrusted",
+        "not-checked",
     )
-    assert res.ok and res.pq_pin_required is True
+    store = cast("BindingStore", InMemoryBindingStore())
+    auto = verify_envelope_detailed(
+        crossed, pq_key_resolver=exact, pq_binding_store=store, pq_pin_new=True
+    )
+    assert auto.ok and (auto.pq_status, auto.pq_reason) == ("not-checked", "key-untrusted")
+    assert store.get(alice) is None  # and nothing was pinned from it
+
+    # Each signer's own envelope still verifies under the same resolvers.
+    for resolver in (by_signer, exact):
+        for sk, key in ((alice_sk, alice_pq), (bob_sk, bob_pq)):
+            res = verify_envelope_detailed(
+                issue(sk, key), pq_policy="pq-required", pq_key_resolver=resolver
+            )
+            assert res.ok and res.pq_key_source == "resolver"
 
 
 # ── 3. verification never pins unless asked ─────────────────────────────────
@@ -313,7 +366,7 @@ def test_no_function_pins_unless_asked(sk: str, pq: Signer) -> None:
             kw: dict[str, Any] = {
                 "pq_policy": policy,
                 "pq_binding_store": store,
-                "pq_key_resolver": resolver_for(pq),
+                "pq_key_resolver": resolver_for(pq, signed_by=sk),
                 "pq_trust_inline_pub": trust,
             }
             assert verify_envelope(env, **kw)
@@ -322,9 +375,16 @@ def test_no_function_pins_unless_asked(sk: str, pq: Signer) -> None:
     assert spy.pins == []
     assert spy._inner.get(subject) is None
     assert set(spy.gets) == {subject}  # read under the did:key of `pubkey`, never written
-    # Asked to pin: it pins, once, and reports the binding's key as the source.
+    # Asked to pin, with only the envelope's own pub vouching for the key: no pin.
     res = verify_envelope_detailed(env, pq_binding_store=store, pq_pin_new=True)
-    assert res.ok and res.pq_status == "verified"
+    assert res.ok and res.pq_status == "verified" and "no pin was written" in res.pq_detail
+    assert spy.pins == []
+    # Asked to pin a key the resolver vouches for: it pins, once.
+    trusted = resolver_for(pq, signed_by=sk)
+    res = verify_envelope_detailed(
+        env, pq_binding_store=store, pq_pin_new=True, pq_key_resolver=trusted
+    )
+    assert res.ok and (res.pq_status, res.pq_key_source) == ("verified", "resolver")
     assert spy.pins == [(subject, kid_of(pq))]
     pinned = spy._inner.get(subject)
     assert pinned is not None and (pinned.kid, pinned.pub) == (kid_of(pq), pub_of(pq))
@@ -378,6 +438,81 @@ def test_pinning_under_pq_required_needs_a_trusted_key(sk: str, attacker: Signer
     assert res.ok and spy.pins == [(pq_subject(forged["pubkey"]), kid_of(attacker))]
 
 
+def test_an_inline_only_key_is_never_pinned_without_explicit_trust(
+    sk: str, pq: Signer, attacker: Signer
+) -> None:
+    """Never pin an in-envelope key. The attacker holds the signer's Ed25519 key
+    and puts an ML-DSA key of their own in ``pub``. If ``pq_pin_new`` pinned it
+    under ``auto``, the real signer would be locked out from then on."""
+    forged = _forged_with(sk, attacker)
+    subject = pq_subject(forged["pubkey"])
+    spy, store = _spy()
+
+    # 1. Forged envelope + `auto` + pq_pin_new: accepted on Ed25519, no pin. With
+    #    a resolver that does not know the attacker's key it is not even trusted.
+    res = verify_envelope_detailed(forged, pq_binding_store=store, pq_pin_new=True)
+    assert res.ok and (res.pq_status, res.pq_key_source) == ("verified", "inline")
+    assert "no pin was written" in res.pq_detail
+    res = verify_envelope_detailed(
+        forged,
+        pq_binding_store=store,
+        pq_pin_new=True,
+        pq_key_resolver=resolver_for(pq, signed_by=sk),
+    )
+    assert res.ok and (res.pq_status, res.pq_reason) == ("not-checked", "key-untrusted")
+    assert verify_envelope(forged, pq_binding_store=store, pq_pin_new=True)
+    assert spy.pins == [] and spy._inner.get(subject) is None
+
+    # 2. The genuine envelope is still accepted, and its key is pinned once a
+    #    resolver vouches for it. From then on the attacker's key is refused.
+    genuine = issue(sk, pq)
+    res = verify_envelope_detailed(
+        genuine,
+        pq_binding_store=store,
+        pq_pin_new=True,
+        pq_key_resolver=resolver_for(pq, signed_by=sk),
+    )
+    assert res.ok and res.pq_key_source == "resolver"
+    assert spy.pins == [(subject, kid_of(pq))]
+    _rejected(verify_envelope_detailed(forged, pq_binding_store=store), "binding-mismatch")
+
+    # 3. With pq_trust_inline_pub=True the in-envelope key IS pinned: trust on first use.
+    spy2, store2 = _spy()
+    res = verify_envelope_detailed(
+        forged, pq_binding_store=store2, pq_pin_new=True, pq_trust_inline_pub=True
+    )
+    assert res.ok and res.pq_key_source == "inline"
+    assert spy2.pins == [(subject, kid_of(attacker))]
+
+    # 4. A resolver that returns nothing is not "no resolver": no pin under
+    #    `auto`, and `pq-required` rejects.
+    spy3, store3 = _spy()
+    res = verify_envelope_detailed(
+        genuine,
+        pq_binding_store=store3,
+        pq_pin_new=True,
+        pq_key_resolver=lambda issuer, alg, kid: None,
+    )
+    assert res.ok and (res.pq_status, res.pq_reason) == ("not-checked", "key-untrusted")
+    assert spy3.pins == []
+    _rejected(
+        verify_envelope_detailed(
+            genuine, pq_policy="pq-required", pq_key_resolver=lambda issuer, alg, kid: None
+        ),
+        "key-untrusted",
+        "not-checked",
+    )
+
+
+def test_a_resolver_written_for_alg_and_kid_is_refused(sk: str, pq: Signer) -> None:
+    """A resolver that cannot be told whose key is asked for is a programming error."""
+    for env in (issue(sk, pq), issue(sk)):
+        with pytest.raises(TypeError, match=r"\(issuer, alg, kid\)"):
+            verify_envelope(env, pq_key_resolver=cast(Any, lambda alg, kid: None))
+        with pytest.raises(TypeError, match=r"\(issuer, alg, kid\)"):
+            order_chain([env], pq_key_resolver=cast(Any, lambda alg, kid: None))
+
+
 # ── 4. a pin is a commitment, under `auto` too ──────────────────────────────
 
 
@@ -429,7 +564,7 @@ def test_pinned_signer_with_an_uncheckable_or_foreign_container(
             foreign,
             pq_policy=policy,
             pq_binding_store=store,
-            pq_key_resolver=resolver_for(attacker),
+            pq_key_resolver=resolver_for(attacker, signed_by=sk),
             pq_trust_inline_pub=True,
         )
         _rejected(res, "binding-mismatch")
@@ -518,7 +653,7 @@ def test_oversized_and_overfull_containers_are_malformed(sk: str, pq: Signer) ->
     """Each limit is checked on the value as received, before it is decoded."""
     decoded: list[int] = []
 
-    def counting_resolver(alg: str, kid: str) -> bytes | None:
+    def counting_resolver(issuer: str, alg: str, kid: str) -> bytes | None:
         decoded.append(1)
         return None
 
@@ -571,7 +706,7 @@ def test_the_result_names_the_key_source_or_none(sk: str, pq: Signer) -> None:
     pin(store, sk, pq)
     seen = {
         verify_envelope_detailed(env).pq_key_source,
-        verify_envelope_detailed(env, pq_key_resolver=resolver_for(pq)).pq_key_source,
+        verify_envelope_detailed(env, pq_key_resolver=resolver_for(pq, signed_by=sk)).pq_key_source,
         verify_envelope_detailed(env, pq_binding_store=store).pq_key_source,
     }
     assert seen == set(PQ_KEY_SOURCES) == {"inline", "resolver", "pinned"}

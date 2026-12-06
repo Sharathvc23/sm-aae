@@ -43,6 +43,7 @@ Example::
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -343,8 +344,17 @@ def _check_pq_args(
     if pq_pin_new and pq_binding_store is None:
         # It would otherwise look like enrolment that never happens.
         raise ValueError("pq_pin_new needs pq_binding_store: there is nowhere to pin a key")
-    if pq_key_resolver is not None and not callable(pq_key_resolver):
-        raise TypeError("pq_key_resolver must be callable: (alg, kid) -> public key bytes or None")
+    if pq_key_resolver is not None:
+        shape = "pq_key_resolver must be callable: (issuer, alg, kid) -> public key bytes or None"
+        if not callable(pq_key_resolver):
+            raise TypeError(shape)
+        try:
+            inspect.signature(pq_key_resolver).bind("issuer", "alg", "kid")
+        except TypeError as exc:
+            # A resolver written for (alg, kid) cannot say whose key it returns.
+            raise TypeError(f"{shape}; this one cannot be called that way: {exc}") from exc
+        except ValueError:
+            pass  # no introspectable signature (some builtins): it is called as documented
     if pq_binding_store is not None and not (
         callable(getattr(pq_binding_store, "get", None))
         and callable(getattr(pq_binding_store, "pin", None))
@@ -377,8 +387,11 @@ def verify_envelope_detailed(
       that does not match the key, a malformed container or an unknown ``alg``
       rejects the envelope at stage ``pq_signature``. A container that cannot be
       checked leaves the envelope accepted on its Ed25519 signature, with
-      ``pq_status == "not-checked"``. A key that comes from the envelope's own
-      ``pub`` counts here and is reported as ``pq_key_source == "inline"``.
+      ``pq_status == "not-checked"``. Without a resolver, a key that comes from
+      the envelope's own ``pub`` counts here and is reported as
+      ``pq_key_source == "inline"``; with a resolver that holds no key for the
+      signer's ``kid`` it does not (``not-checked`` / ``key-untrusted``), unless
+      ``pq_trust_inline_pub``.
     * ``"pq-required"``: a container must be present, no entry may fail, and at
       least one entry must verify **under a key the verifier trusts**: one that
       ``pq_key_resolver`` returned, or the one pinned for the signer in
@@ -389,12 +402,16 @@ def verify_envelope_detailed(
       ``pq_signature``. With neither a resolver nor a pin, every envelope is
       rejected.
 
-    **Keys.** ``pq_key_resolver(alg, kid)`` is asked for every entry, with or
-    without ``pub``, and a key it returns is the one that is used; an entry whose
-    ``pub`` is a different key fails (``key-conflict``). Otherwise the key is the
-    entry's ``pub``, or the key recorded in the signer's pin. A resolver that
-    raises or returns something other than key bytes or ``None`` rejects the
-    envelope (``resolver-error``).
+    **Keys.** ``pq_key_resolver(issuer, alg, kid)`` is asked for every entry,
+    with or without ``pub``. ``issuer`` is :func:`sm_aae.pq_subject` of this
+    envelope's ``pubkey``: a key is trusted only for the signer it was registered
+    for, and a key registered for another signer is never used here. A key it
+    returns is the one that is used; an entry whose ``pub`` is a different key
+    fails (``key-conflict``). Otherwise the key is the entry's ``pub``, or the key
+    recorded in the signer's pin. A resolver that raises or returns something
+    other than key bytes or ``None`` rejects the envelope (``resolver-error``).
+    A resolver that cannot be called with three arguments is refused up front
+    (``TypeError``).
 
     **Binding store.** ``pq_binding_store`` holds one pinned ML-DSA key per
     signer. It is read, never written, unless ``pq_pin_new`` is set. It is
@@ -412,8 +429,11 @@ def verify_envelope_detailed(
     signed the envelope, not that the key is the signer's, and adds nothing
     against a forged Ed25519 signature. ``pq_pin_new=True`` pins the signer's key
     when it has no pin yet, the envelope is accepted and every entry verified
-    (the strongest suite present); under ``"pq-required"`` that is a key the
-    resolver vouches for, unless ``pq_trust_inline_pub`` is also set. It needs
+    (the strongest suite present), as the last act of the verification. It pins
+    only a key the verifier vouches for (``pq_key_resolver`` or an existing pin);
+    a key that only the envelope's own ``pub`` vouches for is pinned only when
+    ``pq_trust_inline_pub`` is also set. Otherwise whoever holds the Ed25519 key
+    could pin an ML-DSA key of their own and lock the real signer out. It needs
     ``pq_binding_store``.
 
     Never raises for a bad envelope. An unknown ``pq_policy``, a non-``bool``
@@ -424,7 +444,7 @@ def verify_envelope_detailed(
     Example::
 
         result = verify_envelope_detailed(env, pq_policy="pq-required",
-                                          pq_key_resolver=my_keys.get_key)
+                                          pq_key_resolver=my_keys.key_for)  # (issuer, alg, kid)
         assert result.ok and result.pq_status == "verified"
     """
     _check_pq_args(pq_policy, pq_key_resolver, pq_binding_store, pq_trust_inline_pub, pq_pin_new)

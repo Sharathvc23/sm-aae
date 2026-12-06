@@ -162,12 +162,15 @@ def strip_container(envelope: dict[str, Any]) -> None:
     del envelope["action"]["params"][PQ_PARAMS_KEY]
 
 
-def resolver_for(*signers: Signer) -> Callable[[str, str], bytes | None]:
-    """A key resolver that knows the public keys of ``signers`` by ``kid``."""
-    keys = {kid_of(s): s.public_key_bytes() for s in signers}
+def resolver_for(*signers: Signer, signed_by: str) -> Callable[[str, str, str], bytes | None]:
+    """A key resolver that trusts the public keys of ``signers`` for ONE signer:
+    the holder of the Ed25519 signing key ``signed_by``. An exact
+    ``(issuer, alg, kid)`` lookup that answers ``None`` for anything else."""
+    issuer = pq_subject(pubkey_of(signed_by))
+    keys = {(issuer, str(s.alg), kid_of(s)): s.public_key_bytes() for s in signers}
 
-    def resolve(alg: str, kid: str) -> bytes | None:
-        return keys.get(kid)
+    def resolve(issuer: str, alg: str, kid: str) -> bytes | None:
+        return keys.get((issuer, alg, kid))
 
     return resolve
 
@@ -200,18 +203,26 @@ def vector_cases() -> list[Any]:
     ]
 
 
-def vector_resolver(config: dict[str, Any]) -> Callable[[str, str], bytes | None] | None:
-    """The key resolver a vector configuration prescribes (``pq_public_keys``),
-    or ``None``."""
+def vector_resolver(config: dict[str, Any]) -> Callable[[str, str, str], bytes | None] | None:
+    """The key resolver a vector configuration prescribes, or ``None``.
+
+    ``pq_public_keys`` maps a signer (the ``did:key`` of an envelope's
+    ``pubkey``) to the multibase ML-DSA keys trusted **for that signer**."""
     published = config.get("pq_public_keys")
     if not published:
         return None
+    import hashlib
+
     from sm_signing import multikey_decode
 
-    keys = {kid: multikey_decode(encoded)[1] for kid, encoded in published.items()}
+    keys: dict[tuple[str, str, str], bytes] = {}
+    for issuer, encoded_keys in published.items():
+        for encoded in encoded_keys:
+            alg, raw = multikey_decode(encoded)
+            keys[(issuer, str(alg), "sha256:" + hashlib.sha256(raw).hexdigest())] = raw
 
-    def resolve(alg: str, kid: str) -> bytes | None:
-        return keys.get(kid)
+    def resolve(issuer: str, alg: str, kid: str) -> bytes | None:
+        return keys.get((issuer, alg, kid))
 
     return resolve
 

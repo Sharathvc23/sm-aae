@@ -47,6 +47,7 @@ from pq_support import (
     CLASSICAL_VECTORS,
     NON_CLASSICAL_POLICIES,
     PQ_VECTOR_PATHS,
+    PQ_VECTORS_DIR,
     load_vector,
     require_pq,
     vector_cases,
@@ -160,7 +161,7 @@ def test_plain_chain_orders_as_before() -> None:
 
 
 def test_profile_corpus_is_present_and_marked() -> None:
-    assert len(PQ_VECTOR_PATHS) == 10
+    assert len(PQ_VECTOR_PATHS) == 11
     for path in PQ_VECTOR_PATHS:
         v = load_vector(path)
         assert v["id"] == path.stem
@@ -248,7 +249,7 @@ def test_signing_input_digests() -> None:
         assert message.startswith(PQ_PROFILE.encode("ascii") + b"\x00")
         assert hashlib.sha256(message).hexdigest() == v["pq_signing_input_sha256"]
         seen += 1
-    assert seen == 6
+    assert seen == 7
 
 
 def test_vector_key_material_rebuilds_the_keys() -> None:
@@ -263,7 +264,7 @@ def test_vector_key_material_rebuilds_the_keys() -> None:
 
 
 def _chain_vector() -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
-    v = load_vector(PQ_VECTOR_PATHS[-1])
+    v = load_vector(PQ_VECTORS_DIR / "pq-10-hybrid-chain-linked.json")
     assert v["id"] == "pq-10-hybrid-chain-linked"
     chain, expected = v["chain"], v["expected_chain"]
     assert expected["classical"] == expected["auto"] and expected["pq-required"] is None

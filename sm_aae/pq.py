@@ -39,12 +39,18 @@ counts only a key the verifier trusts (resolver or pin): a signature that
 verifies under nothing but the envelope's own ``pub`` is ``not-checked`` /
 ``key-untrusted`` there, because whoever can forge the Ed25519 signature can put
 a key of their own in ``pub``.
+
+A trusted key is trusted **for one signer**. The resolver is asked
+``(issuer, alg, kid)``, where ``issuer`` is :func:`pq_subject` of the envelope's
+``pubkey``: the Ed25519 key that signed it, as a ``did:key``. A key the verifier
+holds for another signer is not a key for this one.
 """
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, cast
 
 if TYPE_CHECKING:
@@ -82,13 +88,27 @@ PQ_KEY_PINNED = "pinned"
 PQ_KEY_INLINE = "inline"
 PQ_KEY_SOURCES = (PQ_KEY_RESOLVER, PQ_KEY_PINNED, PQ_KEY_INLINE)
 
-#: Looks up a raw ML-DSA public key by ``(alg, kid)`` among the keys the verifier
-#: trusts. It is asked for every container entry, with or without ``pub``, and a
-#: key it returns is the key that is used: it is checked against ``kid``, and an
-#: entry whose ``pub`` is a different key fails (``key-conflict``). Returns
-#: ``None`` when it has no key for that ``kid``. If it raises, or returns
-#: anything else, the envelope is rejected (``resolver-error``).
-PQKeyResolver = Callable[[str, str], bytes | None]
+#: ``resolver(issuer, alg, kid) -> bytes | None``: the raw ML-DSA public key the
+#: verifier trusts **for that issuer**, or ``None`` when it holds none.
+#:
+#: ``issuer`` is :func:`pq_subject` of the envelope's ``pubkey``: the Ed25519
+#: ``did:key`` that signed the envelope being checked. ``alg`` and ``kid`` are
+#: those of the container entry, as plain strings. A key is trusted only for the
+#: issuer it was registered for: a resolver must never answer for one issuer with
+#: a key it holds for another, or any signer whose key the verifier holds could
+#: sign as any other.
+#:
+#: It is asked for every container entry, with or without ``pub``, and a key it
+#: returns is the key that is used: it is checked against ``kid``, and an entry
+#: whose ``pub`` is a different key fails (``key-conflict``). A resolver that
+#: holds a key for the issuer and is asked about another ``kid`` should return
+#: the issuer's key all the same: the entry then fails (``kid-mismatch``) under
+#: ``auto`` as well as ``pq-required``. The simplest resolver, a map from issuer
+#: to that issuer's key, does exactly that. When it returns ``None``, the
+#: envelope's own ``pub`` is not trusted in its place (``key-untrusted``). If it
+#: raises, or returns anything but key bytes or ``None``, the envelope is
+#: rejected (``resolver-error``).
+PQKeyResolver = Callable[[str, str, str], bytes | None]
 
 _INSTALL_HINT = "install the 'pq' extra: pip install 'sm-aae[pq]'"
 
@@ -295,10 +315,23 @@ def check(
     key that verified the signature, as a ``did:key``. It is what a pin in
     ``binding_store`` is looked up (and, with ``pin_new``, recorded) under.
 
+    ``resolver`` is the verifier's ``(issuer, alg, kid)`` resolver. It is never
+    handed to the profile implementation as it is: a closure over ``subject`` is,
+    so a key can only be found under the signer of this envelope.
+
     ``trust_inline_pub`` lets a key that only the envelope's own ``pub`` vouches
-    for satisfy ``pq-required``. ``pin_new`` lets an accepted envelope whose every
-    entry verified pin its key for a signer that has no pin yet; verification
-    never writes to the store otherwise.
+    for be trusted: it satisfies ``pq-required``, it counts under ``auto`` when a
+    resolver holds no key for the signer, and ``pin_new`` may pin it (trust on
+    first use). Without it, a resolver that returns nothing for this signer's
+    ``kid`` leaves an entry that verifies only under its own ``pub``
+    ``not-checked`` / ``key-untrusted``, under ``auto`` as under ``pq-required``;
+    and ``pin_new`` pins only a key the verifier vouches for (``resolver`` or
+    ``pinned``).
+
+    ``pin_new`` lets an accepted envelope whose every entry verified pin its key
+    for a signer that has no pin yet; verification never writes to the store
+    otherwise. The pin is written as the last act, after the envelope is
+    accepted.
 
     Never raises for a bad envelope, nor for a resolver that raises. An exception
     raised by ``binding_store`` itself propagates: it says the store is
@@ -335,14 +368,20 @@ def check(
         return PQCheck(
             False, True, PQ_FAILED, "malformed-container", "container must be a JSON object"
         )
+    # Pins are always staged, so a pin resting on a key only the envelope carries
+    # can be withdrawn before it is written. The post-quantum check is the last
+    # check of a verification, so the stage is committed here, once accepted.
+    stage: DeferredPins | None = None
+    if pin_new and binding_store is not None:
+        stage = DeferredPins(binding_store)
     try:
         result = verify_hybrid(
             container if present else None,
             canonical_for,
             classical_ok=True,
             policy=policy,
-            resolver=resolver,
-            binding_store=binding_store,
+            resolver=resolver_for_issuer(resolver, subject),
+            binding_store=stage if stage is not None else binding_store,
             subject=subject if binding_store is not None else None,
             trust_inline_pub=trust_inline_pub,
             pin_new=pin_new,
@@ -355,7 +394,7 @@ def check(
             "malformed-container",
             "container is nested too deeply to process",
         )
-    return PQCheck(
+    checked = PQCheck(
         bool(result.accepted),
         present,
         str(result.pq_status),
@@ -364,3 +403,165 @@ def check(
         key_source=None if result.key_source is None else str(result.key_source),
         pin_required=bool(result.pin_required),
     )
+    if not trust_inline_pub:
+        checked = _distrust_inline(
+            checked, result.entries, resolver=resolver, stage=stage, subject=subject
+        )
+    if stage is None:
+        return checked
+    if not checked.accepted:
+        stage.discard()
+        return checked
+    conflict = stage.commit()
+    if conflict is None:
+        return checked
+    return PQCheck(False, present, PQ_FAILED, "binding-mismatch", conflict, pin_required=True)
+
+
+def resolver_for_issuer(
+    resolver: PQKeyResolver | None, issuer: str
+) -> Callable[[Any, str], bytes | None] | None:
+    """The verifier's resolver, narrowed to one issuer.
+
+    The profile implementation asks ``(alg, kid)``. What it is given is a closure
+    over the ``issuer`` of the envelope being checked, so the verifier's resolver
+    always answers the question "is this the key of *this* signer".
+    """
+    if resolver is None:
+        return None
+
+    def resolve(alg: Any, kid: str) -> bytes | None:
+        return resolver(issuer, str(alg), kid)
+
+    return resolve
+
+
+class DeferredPins:
+    """A binding store that reads ``store`` and holds back what would be pinned.
+
+    The profile implementation is given this object instead of the verifier's
+    store: :meth:`get` reads the real store, :meth:`pin` only records the
+    request, and :meth:`commit` writes it once the envelope is accepted and the
+    pin is known not to rest on a key only the envelope carries. A rejected
+    envelope leaves the real store untouched.
+    """
+
+    def __init__(self, store: BindingStore) -> None:
+        self._store = store
+        self._pending: dict[str, Any] = {}
+
+    def get(self, subject: str) -> Any:
+        return self._store.get(subject)
+
+    def pin(self, subject: str, alg: Any, kid: str, *, pub: str | None = None) -> Any:
+        # Only the profile implementation calls this, so it is importable here.
+        from sm_signing import BindingConflict, PinnedBinding
+
+        held = self._pending.get(subject)
+        if held is not None:
+            if (held.alg, held.kid) == (alg, kid):
+                return held
+            raise BindingConflict(
+                f"{subject} is already being pinned to {held.alg} {held.kid}; refusing {alg} {kid}"
+            )
+        binding = PinnedBinding(subject=subject, alg=alg, kid=kid, first_seen=time.time(), pub=pub)
+        self._pending[subject] = binding
+        return binding
+
+    def unstage(self, subject: str) -> bool:
+        """Drop the pin held for ``subject``, if any. Returns whether there was one."""
+        return self._pending.pop(subject, None) is not None
+
+    def discard(self) -> None:
+        """Drop every held pin without writing it."""
+        self._pending = {}
+
+    def commit(self) -> str | None:
+        """Write the held pins to the real store. Returns ``None``, or one
+        sentence saying why a pin could not be written: the subject was pinned to
+        another key in the meantime. The caller then rejects the envelope."""
+        if not self._pending:
+            return None
+        from sm_signing import BindingConflict
+
+        pending, self._pending = self._pending, {}
+        for subject, held in pending.items():
+            try:
+                written = self._store.pin(subject, held.alg, held.kid, pub=held.pub)
+            except BindingConflict as exc:
+                return str(exc)
+            if (written.alg, written.kid) != (held.alg, held.kid):
+                return (
+                    f"{subject} is pinned to {written.alg} {written.kid}; "
+                    f"refusing {held.alg} {held.kid}"
+                )
+        return None
+
+
+def _distrust_inline(
+    checked: PQCheck,
+    entries: Sequence[Any],
+    *,
+    resolver: PQKeyResolver | None,
+    stage: DeferredPins | None,
+    subject: str,
+) -> PQCheck:
+    """The rule for a key only the envelope carries, when the verifier has not
+    opted in to trusting such a key (``trust_inline_pub=False``).
+
+    1. With a resolver, an entry that verified only under its own ``pub`` is not
+       trusted: the resolver was asked and holds no key for this signer's
+       ``kid``. Under ``auto`` the result becomes ``not-checked`` /
+       ``key-untrusted`` unless another entry verified under a trusted key.
+       (Under ``pq-required``, and for a pinned signer, the profile
+       implementation already reports such an entry as ``key-untrusted``.)
+    2. A pin staged on the strength of such an entry is withdrawn: a pin is
+       written only when every entry verified under a key the verifier vouches
+       for. Otherwise whoever holds the Ed25519 key could pin an ML-DSA key of
+       their own and lock the real signer out.
+    """
+    inline_only = [
+        e
+        for e in entries
+        if str(e.status) == PQ_VERIFIED
+        and e.key_source is not None
+        and str(e.key_source) == PQ_KEY_INLINE
+    ]
+    if not inline_only:
+        return checked
+    if resolver is not None and checked.accepted and checked.status == PQ_VERIFIED:
+        trusted = [
+            e
+            for e in entries
+            if str(e.status) == PQ_VERIFIED
+            and e.key_source is not None
+            and str(e.key_source) != PQ_KEY_INLINE
+        ]
+        if trusted:
+            checked = replace(
+                checked,
+                key_source=str(trusted[0].key_source),
+                detail=f"accepted under 'auto': {trusted[0].detail}",
+            )
+        else:
+            checked = replace(
+                checked,
+                accepted=not checked.pin_required,
+                status=PQ_NOT_CHECKED,
+                reason="key-untrusted",
+                detail=(
+                    "accepted under 'auto': the ML-DSA signature verifies only under the "
+                    "envelope's own 'pub', and the key resolver holds no key for this "
+                    "signer and kid, so the post-quantum signature is not trusted"
+                ),
+                key_source=PQ_KEY_INLINE,
+            )
+    if stage is not None and stage.unstage(subject):
+        checked = replace(
+            checked,
+            detail=(
+                f"{checked.detail}; no pin was written: only the envelope's own 'pub' "
+                "vouches for its key (pq_trust_inline_pub=True pins it on first use)"
+            ),
+        )
+    return checked

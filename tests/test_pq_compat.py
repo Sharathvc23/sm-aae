@@ -252,7 +252,9 @@ def test_hybrid_envelopes_verify_under_the_0_1_0_verifier(
     params = dict(env["action"]["params"])
     del params[PQ_PARAMS_KEY]
     assert params == fields["params"]
-    res = verify_envelope_detailed(env, pq_policy="pq-required", pq_key_resolver=resolver_for(pq))
+    res = verify_envelope_detailed(
+        env, pq_policy="pq-required", pq_key_resolver=resolver_for(pq, signed_by=sk)
+    )
     assert res.ok and res.pq_status == "verified"
 
 

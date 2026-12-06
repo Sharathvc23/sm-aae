@@ -43,9 +43,16 @@ issuing is byte-for-byte what 0.1.0 produced.
     trusts: one from `pq_key_resolver`, or the one pinned for the signer in
     `pq_binding_store`. The envelope's own `pub` is not such a key unless
     `pq_trust_inline_pub=True`. Missing container, key or `pq` extra: rejected.
-  The resolver is asked for every signature and wins over `pub`. A pin makes
-  `auto` as strict as `pq-required` for that signer. Nothing is pinned unless
-  `pq_pin_new=True`. An unknown `pq_policy` raises.
+  The resolver is called as `(issuer, alg, kid)`, where `issuer` is
+  `pq_subject(pubkey)`: a key is trusted for one signer only, and a key held for
+  another signer never verifies this one's envelope. A resolver that cannot be
+  called that way raises `TypeError`. The resolver is asked for every signature
+  and wins over `pub`; when it returns nothing, `pub` is not used instead
+  (`key-untrusted`, under `auto` as under `pq-required`). A pin makes `auto` as
+  strict as `pq-required` for that signer. Nothing is pinned unless
+  `pq_pin_new=True`, and then only after the envelope is accepted and only a key
+  the resolver or an existing pin vouches for (an in-envelope key needs
+  `pq_trust_inline_pub=True` too). An unknown `pq_policy` raises.
 - **`verify_envelope_detailed(...) -> VerifyResult`**: the same check, reporting
   `ok`, `stage` (`structure`, `signature`, `pq_signature`, `accepted`),
   `classical_ok`, `pq_present`, `pq_status` (`verified` / `failed` /
@@ -62,12 +69,14 @@ issuing is byte-for-byte what 0.1.0 produced.
   with `pq_signer` raises `PQUnavailableError`.
 - **Stored vectors.** `vectors/aae/0.1/envelopes.json`: plain envelopes written
   by the published 0.1.0 wheel, which this release reproduces byte for byte.
-  `vectors/aae/0.1-pq-signatures/`: ten vectors for §7, each stating the verdict
+  `vectors/aae/0.1-pq-signatures/`: eleven vectors for §7, each stating the verdict
   of a verifier without the extension and, per policy and verifier
   configuration, of one with it. The 0.1.0 verifier's source is kept in the test
   suite and run against every hybrid envelope the tests issue.
 - CI installs the `pq` extra and sets `SM_AAE_REQUIRE_PQ=1`, so the
-  post-quantum tests fail instead of being skipped if the extra is missing.
+  post-quantum tests fail instead of being skipped if the extra is missing. A
+  second job runs the suite without the extra, and a third runs every stored
+  vector through the published 0.1.0 wheel (`tests/compat/released_verifier.py`).
 
 ### Changed
 

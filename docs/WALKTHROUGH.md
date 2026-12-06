@@ -109,11 +109,13 @@ result = verify_envelope_detailed(hybrid)
 assert result.ok and result.pq_status == "verified"
 assert result.pq_key_source == "inline"    # only the envelope vouches for the key
 
-# To require the signature, the verifier needs a key it already trusts:
-entry = hybrid["action"]["params"]["stellarminds.ai.hybrid_signatures"]["signatures"][0]
-trusted = {entry["kid"]: pq.public_key_bytes()}
+# To require the signature, the verifier needs a key it already trusts for this
+# signer (the did:key of the envelope's Ed25519 pubkey):
+from sm_aae import pq_subject
+
+trusted = {pq_subject(hybrid["pubkey"]): pq.public_key_bytes()}
 assert verify_envelope(hybrid, pq_policy="pq-required",
-                       pq_key_resolver=lambda alg, kid: trusted.get(kid))
+                       pq_key_resolver=lambda issuer, alg, kid: trusted.get(issuer))
 assert not verify_envelope(hybrid, pq_policy="pq-required")   # "pub" alone is not trust
 ```
 

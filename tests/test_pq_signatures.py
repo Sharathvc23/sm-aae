@@ -166,7 +166,9 @@ def test_tampered_pq_signature_resigned_with_the_ed25519_key(
     assert verify_envelope(forged, pq_policy="classical")
     for policy in NON_CLASSICAL_POLICIES:
         _rejected_at_pq(verify_envelope_detailed(forged, pq_policy=policy), "bad-signature")
-        res = verify_envelope_detailed(forged, pq_policy=policy, pq_key_resolver=resolver_for(pq))
+        res = verify_envelope_detailed(
+            forged, pq_policy=policy, pq_key_resolver=resolver_for(pq, signed_by=sk)
+        )
         _rejected_at_pq(res, "bad-signature")
         assert res.pq_key_source == "resolver"
         assert verify_envelope(forged, pq_policy=policy) is False
@@ -201,7 +203,7 @@ def test_stripped_container(sk: str, pq: Signer, hybrid: dict[str, Any], frozen:
     auto = verify_envelope_detailed(resigned)
     assert auto.ok and (auto.pq_status, auto.pq_reason) == ("not-checked", "no-container")
     res = verify_envelope_detailed(
-        resigned, pq_policy="pq-required", pq_key_resolver=resolver_for(pq)
+        resigned, pq_policy="pq-required", pq_key_resolver=resolver_for(pq, signed_by=sk)
     )
     _rejected_at_pq(res, "no-container", "not-checked")
     assert res.pq_present is False
@@ -224,7 +226,7 @@ def test_wrong_key_for_kid_from_the_resolver(sk: str, pq: Signer) -> None:
     other = pq_signer()
     env = issue(sk, pq, include_pq_pub=False)
 
-    def wrong(alg: str, kid: str) -> bytes | None:
+    def wrong(issuer: str, alg: str, kid: str) -> bytes | None:
         return other.public_key_bytes()
 
     for policy in NON_CLASSICAL_POLICIES:
@@ -369,7 +371,9 @@ def test_container_moved_to_another_envelope(sk: str, pq: Signer, hybrid: dict[s
     target = issue(sk, verb="refund", resource="treasury", params={"amount": 100_000})
     forged = forge(target, sk, transplant)
     for policy in NON_CLASSICAL_POLICIES:
-        res = verify_envelope_detailed(forged, pq_policy=policy, pq_key_resolver=resolver_for(pq))
+        res = verify_envelope_detailed(
+            forged, pq_policy=policy, pq_key_resolver=resolver_for(pq, signed_by=sk)
+        )
         _rejected_at_pq(res, "bad-signature")
 
 
@@ -384,7 +388,9 @@ def test_reissued_under_another_ed25519_key(pq: Signer, hybrid: dict[str, Any]) 
     forged = forge(hybrid, other, take_over)
     assert released.verify_envelope(forged)
     for policy in NON_CLASSICAL_POLICIES:
-        res = verify_envelope_detailed(forged, pq_policy=policy, pq_key_resolver=resolver_for(pq))
+        res = verify_envelope_detailed(
+            forged, pq_policy=policy, pq_key_resolver=resolver_for(pq, signed_by=other)
+        )
         _rejected_at_pq(res, "bad-signature")
 
 
@@ -392,7 +398,7 @@ def test_one_bad_entry_among_good_ones_rejects(sk: str) -> None:
     first, second = pq_signer(), pq_signer("ml-dsa-87")
     env = issue(sk, [first, second])
     assert len(container(env)["signatures"]) == 2
-    resolver = resolver_for(first, second)
+    resolver = resolver_for(first, second, signed_by=sk)
     assert verify_envelope(env, pq_policy="pq-required", pq_key_resolver=resolver)
 
     def break_second(e: dict[str, Any]) -> None:
@@ -440,12 +446,12 @@ def test_hostile_envelopes_never_raise(sk: str, pq: Signer, hybrid: dict[str, An
     extra_member = dict(hybrid, pq={"v": 1})
     candidates.append(extra_member)
 
-    def boom(alg: str, kid: str) -> bytes | None:
+    def boom(issuer: str, alg: str, kid: str) -> bytes | None:
         raise RuntimeError("resolver backend is down")
 
     for candidate in candidates:
         for policy in ("classical", *NON_CLASSICAL_POLICIES):
-            for resolver in (None, resolver_for(pq), boom):
+            for resolver in (None, resolver_for(pq, signed_by=sk), boom):
                 res = verify_envelope_detailed(
                     candidate, pq_policy=policy, pq_key_resolver=resolver
                 )
@@ -492,7 +498,9 @@ def test_unknown_members_in_the_container_are_signed_and_ignored(sk: str, pq: Si
     env["action"]["params"][PQ_PARAMS_KEY] = prepared
     env["action"]["params"][PQ_PARAMS_KEY] = complete_container(prepared, pq, canonical_bytes(env))
     resign(env, sk)
-    res = verify_envelope_detailed(env, pq_policy="pq-required", pq_key_resolver=resolver_for(pq))
+    res = verify_envelope_detailed(
+        env, pq_policy="pq-required", pq_key_resolver=resolver_for(pq, signed_by=sk)
+    )
     assert res.ok and res.pq_status == "verified"
     # They are covered by the ML-DSA signature, not merely tolerated.
     forged = forge(env, sk, lambda e: container(e).__setitem__("x-note", {"origin": "hsm-8"}))
@@ -551,7 +559,9 @@ def test_hybrid_round_trip_under_every_policy(
     assert auto.ok and (auto.pq_status, auto.pq_reason) == ("verified", "verified")
     assert auto.pq_verified is True and auto.pq_key_source == "inline"
     for policy in NON_CLASSICAL_POLICIES:
-        res = verify_envelope_detailed(hybrid, pq_policy=policy, pq_key_resolver=resolver_for(pq))
+        res = verify_envelope_detailed(
+            hybrid, pq_policy=policy, pq_key_resolver=resolver_for(pq, signed_by=sk)
+        )
         assert res.ok and res.stage == "accepted" and res.detail == "envelope verifies"
         assert (res.classical_ok, res.pq_present, res.pq_status) == (True, True, "verified")
         assert res.pq_key_source == "resolver" and res.pq_pin_required is False
@@ -629,7 +639,9 @@ def test_hybrid_issuing_is_randomized(sk: str, pq: Signer) -> None:
 def test_without_pub_and_a_resolver(sk: str, pq: Signer) -> None:
     env = issue(sk, pq, include_pq_pub=False, outcome="denied")
     for policy in NON_CLASSICAL_POLICIES:
-        res = verify_envelope_detailed(env, pq_policy=policy, pq_key_resolver=resolver_for(pq))
+        res = verify_envelope_detailed(
+            env, pq_policy=policy, pq_key_resolver=resolver_for(pq, signed_by=sk)
+        )
         assert res.ok and res.pq_status == "verified" and res.pq_key_source == "resolver"
 
 
@@ -640,7 +652,7 @@ def test_every_ml_dsa_parameter_set(sk: str, alg: str) -> None:
     assert entry(env)["alg"] == alg
     assert released.verify_envelope(env)
     res = verify_envelope_detailed(
-        env, pq_policy="pq-required", pq_key_resolver=resolver_for(signer)
+        env, pq_policy="pq-required", pq_key_resolver=resolver_for(signer, signed_by=sk)
     )
     assert res.ok and res.pq_status == "verified"
 
@@ -651,7 +663,7 @@ def test_hybrid_and_plain_envelopes_chain_together(sk: str, pq: Signer) -> None:
     third = issue(sk, pq, verb="read", prev_hash=envelope_hash(second), include_pq_pub=False)
     chain = [first, second, third]
     shuffled = [third, first, second]
-    resolver = resolver_for(pq)
+    resolver = resolver_for(pq, signed_by=sk)
     assert released.order_chain(shuffled) == chain
     assert order_chain(shuffled) == chain
     assert order_chain(shuffled, pq_policy="classical") == chain

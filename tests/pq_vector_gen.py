@@ -38,15 +38,17 @@ Each output file holds::
       "pq-required": {"outcome": ..., "pq_status": ..., "pq_reason": ...,
                       "pq_key_source": ...}
     },
-    "pq_public_keys":   {"<kid>": "<multibase>"}   # optional: the keys the
-                                                   # verifier trusts (its key
+    "pq_public_keys":   {"<signer did:key>": ["<multibase>", ...]}
+                                                   # optional: the keys the
+                                                   # verifier trusts, each for
+                                                   # one signer (its key
                                                    # resolver)
     "pq_variants": {    <optional: the same envelope judged by a verifier that is
                          configured differently. Each variant states its whole
                          configuration and the verdicts under it>
       "<name>": {
         "description":         "...",
-        "pq_public_keys":      {"<kid>": "<multibase>"},          # optional
+        "pq_public_keys":      {"<did:key>": ["<multibase>"]},    # optional
         "pq_pinned_keys":      {"<subject>": {"alg": ..., "kid": ...,
                                               "pub": ...}},       # optional
         "pq_trust_inline_pub": true,                              # optional
@@ -102,11 +104,17 @@ OUTPUT_DIR = Path(__file__).resolve().parents[1] / "vectors" / "aae" / "0.1-pq-s
 ISSUER_SEED = b"aae-vector-issuer-seed-32bytes!!"
 PQ_SEED = b"aae-vector-pq-issuer-seed-32by!!"
 PQ_OTHER_SEED = b"aae-vector-pq-other-seed-32byte!"
+#: A second signer, used only to say whose key PQ_OTHER is in pq-11.
+OTHER_ISSUER_SEED = b"aae-vector-other-issuer-seed-32!"
 
 ISSUER_KEY = Ed25519PrivateKey.from_private_bytes(ISSUER_SEED)
 ISSUER_PUB = ISSUER_KEY.public_key().public_bytes_raw()
 #: What a binding store is keyed by: the did:key of the envelope's Ed25519 key.
 SUBJECT = did_key(SigAlg.ED25519, ISSUER_PUB)
+OTHER_ISSUER_PUB = (
+    Ed25519PrivateKey.from_private_bytes(OTHER_ISSUER_SEED).public_key().public_bytes_raw()
+)
+OTHER_SUBJECT = did_key(SigAlg.ED25519, OTHER_ISSUER_PUB)
 
 # ML-DSA-65 keys from fixed 32-byte seeds (FIPS 204 key generation from a seed is
 # deterministic). The second key never signs: it only supplies a `kid` and a pin
@@ -118,7 +126,8 @@ PQ_PUB = multikey_encode(PQ.alg, PQ.public_key_bytes())
 PQ_OTHER_KID = key_id(PQ_OTHER.public_key_bytes())
 PQ_OTHER_PUB = multikey_encode(PQ_OTHER.alg, PQ_OTHER.public_key_bytes())
 
-TRUSTED = {PQ_KID: PQ_PUB}
+#: The verifier's resolver: the ML-DSA key trusted for the issuer's did:key only.
+TRUSTED = {SUBJECT: [PQ_PUB]}
 PINNED = {SUBJECT: {"alg": "ml-dsa-65", "kid": PQ_KID, "pub": PQ_PUB}}
 PINNED_OTHER = {SUBJECT: {"alg": "ml-dsa-65", "kid": PQ_OTHER_KID, "pub": PQ_OTHER_PUB}}
 
@@ -247,6 +256,7 @@ def emit(
     pq_variants: dict | None = None,
     signing_input: bool = True,
     expected_chain: dict | None = None,
+    private_keys: dict | None = None,
 ) -> dict:
     """Write one vector. ``build`` returns ``{"envelope": ...}`` (and optionally
     ``"chain"``); it is only called when the vector does not exist yet, or with
@@ -273,7 +283,10 @@ def emit(
         vector["pq_variants"] = pq_variants
     if signing_input:
         vector["pq_signing_input_sha256"] = signing_input_sha256(material["envelope"])
-    vector["private_keys"] = {"issuer": ISSUER_SEED.hex(), "pq_issuer": PQ_SEED.hex()}
+    vector["private_keys"] = private_keys or {
+        "issuer": ISSUER_SEED.hex(),
+        "pq_issuer": PQ_SEED.hex(),
+    }
     vector["envelope"] = material["envelope"]
     if "chain" in material:
         vector["chain"] = material["chain"]
@@ -647,6 +660,70 @@ def pq_10(force: bool) -> None:
     )
 
 
+def pq_11(force: bool) -> None:
+    def build() -> dict:
+        envelope = body(
+            "read",
+            "ledger",
+            {"page": 3},
+            "rule:read-own",
+            "authorized",
+            "2026-12-06T09:00:00+00:00",
+        )
+        params = envelope["action"]["params"]
+        params[PARAMS_KEY] = prepare_container(PQ_OTHER, include_pub=True)
+        params[PARAMS_KEY] = complete_container(params[PARAMS_KEY], PQ_OTHER, canonical(envelope))
+        return {"envelope": ed_sign(envelope)}
+
+    untrusted = {
+        "auto": _expect("verify_pass", "not-checked", "key-untrusted", "inline"),
+        "pq-required": _pq_fail("key-untrusted", "not-checked", "inline"),
+    }
+    emit(
+        "pq-11-key-of-another-signer",
+        force=force,
+        build=build,
+        description=(
+            "Two signers, each with an ML-DSA key of its own. This envelope is signed "
+            "with the issuer's Ed25519 key, and its ML-DSA signature was made with the "
+            "OTHER signer's ML-DSA key, carried in 'pub'. A key is trusted for one "
+            "signer: a verifier that holds that key for the other signer does not trust "
+            "it here, so the post-quantum signature is never reported as verified. A "
+            "verifier with no key of its own cannot tell: 'auto' verifies under the "
+            "envelope's own key (inline) and 'pq-required' rejects."
+        ),
+        spec_ref="SPEC.md §7.4, §7.6, §7.7",
+        expected_outcome="verify_pass",
+        expected_pq=_inline_only(),
+        pq_variants={
+            "each-signer-has-its-key": _variant(
+                "The verifier's key resolver holds one ML-DSA key per signer: the "
+                "issuer's own key for the issuer, and the key that signed for the other "
+                "signer.",
+                untrusted,
+                pq_public_keys={SUBJECT: [PQ_PUB], OTHER_SUBJECT: [PQ_OTHER_PUB]},
+            ),
+            "key-trusted-for-the-other-signer-only": _variant(
+                "The verifier's key resolver holds the key that signed, but for the "
+                "other signer; it holds no key for this envelope's signer.",
+                untrusted,
+                pq_public_keys={OTHER_SUBJECT: [PQ_OTHER_PUB]},
+            ),
+            "key-trusted-for-this-signer": _variant(
+                "The verifier registered the same ML-DSA key for this envelope's "
+                "signer as well: then it is this signer's key.",
+                _both(_verified("resolver")),
+                pq_public_keys={SUBJECT: [PQ_OTHER_PUB], OTHER_SUBJECT: [PQ_OTHER_PUB]},
+            ),
+        },
+        private_keys={
+            "issuer": ISSUER_SEED.hex(),
+            "pq_issuer": PQ_OTHER_SEED.hex(),
+            "other_issuer": OTHER_ISSUER_SEED.hex(),
+        },
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
     if any(a not in ("--force",) for a in args):
@@ -655,9 +732,9 @@ def main(argv: list[str] | None = None) -> int:
     force = "--force" in args
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     print(f"Post-quantum signature vectors in {OUTPUT_DIR}\n")
-    for write in (pq_01, pq_02, pq_03, pq_04, pq_05, pq_06, pq_07, pq_08, pq_09, pq_10):
+    for write in (pq_01, pq_02, pq_03, pq_04, pq_05, pq_06, pq_07, pq_08, pq_09, pq_10, pq_11):
         write(force)
-    print("\nDone. 10 vectors.")
+    print("\nDone. 11 vectors.")
     return 0
 
 

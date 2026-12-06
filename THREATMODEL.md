@@ -71,7 +71,15 @@ resolver, or a pinned key for the signer) rejects:
   signature;
 - an envelope whose post-quantum signature was removed, or replaced by one made
   with another ML-DSA key;
-- an envelope moved under another Ed25519 key.
+- an envelope moved under another Ed25519 key;
+- an envelope of one signer carrying a valid signature by another signer's
+  ML-DSA key: the resolver is asked `(issuer, alg, kid)` and trusts a key for
+  one signer only, under `auto` as well as `pq-required`.
+
+A request to pin (`pq_pin_new`) never pins a key that only the envelope itself
+carries, unless the verifier also opted in to trust on first use
+(`pq_trust_inline_pub`): otherwise a forger's first envelope would enrol the
+forger's key and lock the real signer out.
 
 **What it does NOT defend.**
 - **`auto` against an Ed25519 forger.** The default policy checks a post-quantum
@@ -91,9 +99,6 @@ resolver, or a pinned key for the signer) rejects:
   signed object is not such a record.
 - **`agent_id`.** A pin ties an ML-DSA key to an Ed25519 key. Neither is tied to
   an `agent_id` by this library; that boundary (above) is unchanged.
-- **Signers standing in for one another through a shared resolver.** A resolver
-  is a set of trusted keys looked up by key identifier. It does not know which
-  signer a key belongs to. Use pins where that matters.
 
 **Fail closed.** A post-quantum signature that is present and wrong, an unknown
 algorithm, a malformed or oversized container, and a key lookup that fails are

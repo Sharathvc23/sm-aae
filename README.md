@@ -112,12 +112,14 @@ res.pq_key_source                            # "inline": only the envelope vouch
 
 verify_envelope(env, pq_policy="classical")  # ignore it: what a 0.1.0 verifier does
 
-# Require it. The verifier must already trust the signer's ML-DSA key: here, a
-# resolver over keys it holds. The key an envelope carries in "pub" is not enough.
-entry = env["action"]["params"]["stellarminds.ai.hybrid_signatures"]["signatures"][0]
-trusted = {entry["kid"]: pq.public_key_bytes()}
+# Require it. The verifier must already trust the signer's ML-DSA key, for THAT
+# signer: here, a resolver over the keys it holds per signer (the did:key of the
+# envelope's Ed25519 pubkey). The key an envelope carries in "pub" is not enough.
+from sm_aae import pq_subject
+
+trusted = {pq_subject(env["pubkey"]): pq.public_key_bytes()}
 res = verify_envelope_detailed(env, pq_policy="pq-required",
-                               pq_key_resolver=lambda alg, kid: trusted.get(kid))
+                               pq_key_resolver=lambda issuer, alg, kid: trusted.get(issuer))
 res.ok, res.pq_key_source                    # True, "resolver"
 
 verify_envelope(env, pq_policy="pq-required")   # False: the key is only in "pub"
@@ -152,14 +154,18 @@ What to know before turning it on:
   Ed25519 signature can remove the post-quantum signature and re-sign, or replace
   it with one made by a key of their own. `auto` accepts both. `pq-required`
   with a trusted key, or a pin, does not.
-- **Trusted keys.** `pq_key_resolver(alg, kid)` returns the raw ML-DSA public key
-  for a `kid` the verifier trusts, or `None`. It is asked for every signature
-  and wins over the envelope's own `pub`. `pq_binding_store` holds one pinned
+- **Trusted keys, per signer.** `pq_key_resolver(issuer, alg, kid)` returns the
+  raw ML-DSA public key the verifier trusts **for that signer** (`issuer` is
+  `sm_aae.pq_subject(env["pubkey"])`), or `None`. A key trusted for one signer
+  never verifies another signer's envelope. It is asked for every signature and
+  wins over the envelope's own `pub`; when it returns `None`, the envelope's own
+  `pub` is not trusted in its place (`key-untrusted`). `pq_binding_store` holds one pinned
   ML-DSA key per signer, looked up under `sm_aae.pq_subject(env["pubkey"])` (the
   `did:key` of the Ed25519 key, not `agent_id`). For a pinned signer, `auto` is
   as strict as `pq-required`. Verification never writes a pin unless
-  `pq_pin_new=True`; `pq_trust_inline_pub=True` lets a key from `pub` alone
-  satisfy `pq-required` (trust on first use). Both are off by default.
+  `pq_pin_new=True`, and then only for a key the resolver or an existing pin
+  vouches for; `pq_trust_inline_pub=True` lets a key from `pub` alone satisfy
+  `pq-required` and be pinned (trust on first use). Both are off by default.
 - **A binding is only as good as the record of it made before Ed25519 is
   broken.** Pin or log the ML-DSA keys of your signers early.
 - **Size.** One ML-DSA-65 signature adds about 7.3 KB to an envelope, or about
