@@ -4,6 +4,16 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- `verify_envelope` and `order_chain` no longer raise on two kinds of hostile
+  input; they return `False` / `None` as documented. An `outcome` that is a JSON
+  array or object raised `TypeError`, and `action.params` holding a value that
+  cannot be serialized as JSON (or nested too deeply to serialize) raised
+  `TypeError` / `RecursionError`. No input that verified before is affected.
+
 ## [0.1.0] — 2026-07-04
 
 Initial release.

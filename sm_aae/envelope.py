@@ -162,6 +162,7 @@ def _well_formed(candidate: object) -> Envelope | None:
         or not isinstance(env["agent_id"], str)
         or not env["agent_id"]
         or not isinstance(env["policy_id"], str)
+        or not isinstance(env["outcome"], str)
         or env["outcome"] not in OUTCOMES
         or (env["prev_hash"] is not None and not _is_hex(env["prev_hash"], 64))
         or not isinstance(env["issued_at"], str)
@@ -193,7 +194,9 @@ def verify_envelope(candidate: object) -> bool:
     try:
         pub = Ed25519PublicKey.from_public_bytes(bytes.fromhex(str(env["pubkey"])))
         pub.verify(bytes.fromhex(str(env["sig"])), canonical_bytes(env))
-    except (InvalidSignature, ValueError):
+    except (InvalidSignature, ValueError, TypeError, RecursionError):
+        # TypeError / RecursionError: ``params`` holds something that is not JSON
+        # (a set, mixed key types) or is nested too deeply to serialize.
         return False
     return True
 

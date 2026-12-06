@@ -113,6 +113,39 @@ def test_malformed_input_never_raises(candidate: object) -> None:
     assert verify_envelope(candidate) is False
 
 
+@pytest.mark.parametrize("outcome", [[], {}, ["authorized"], 1, None, True])
+def test_non_string_outcome_is_rejected_not_raised(outcome: object) -> None:
+    # An unhashable ``outcome`` (a JSON array or object) used to raise TypeError
+    # out of the closed-set membership test instead of returning False.
+    env = _issue(_key(), "a1", None)
+    env["outcome"] = outcome
+    assert verify_envelope(env) is False
+    assert order_chain([env]) is None
+
+
+def _nested(depth: int) -> dict:
+    root: dict = {}
+    node = root
+    for _ in range(depth):
+        node["a"] = {}
+        node = node["a"]
+    return root
+
+
+@pytest.mark.parametrize(
+    "params",
+    [{"a": {1, 2}}, {1: "a", "b": 2}, {"a": object()}, {"a": b"bytes"}, _nested(100_000)],
+    ids=["set", "mixed-keys", "object", "bytes", "deep"],
+)
+def test_params_that_cannot_be_canonicalized_are_rejected_not_raised(params: dict) -> None:
+    # ``params`` is caller-controlled. A value json.dumps cannot serialize used to
+    # raise TypeError (RecursionError for deep nesting) out of the verifier.
+    env = _issue(_key(), "a1", None)
+    env["action"]["params"] = params
+    assert verify_envelope(env) is False
+    assert order_chain([env]) is None
+
+
 def test_extra_field_rejected() -> None:
     env = _issue(_key(), "a1", None)
     env["extra"] = 1
