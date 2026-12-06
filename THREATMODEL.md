@@ -101,6 +101,13 @@ forger's key and lock the real signer out.
   that ties its own ML-DSA key to anyone's Ed25519 key. Only a record made
   before that point tells the two apart. Pin or log early. A timestamp inside a
   signed object is not such a record.
+- **A container in an envelope issued by 0.1.0.** From 0.2.0, `issue_envelope`
+  refuses caller-supplied `params` that contain the reserved member, so the only
+  container an issuer signs is one it built. 0.1.0 signed whatever `params` held,
+  so in an envelope it issued, whoever supplied `params` may have placed the
+  container. Such a key is never trusted or pinned unless the verifier's resolver
+  vouches for it or the verifier opted in to trust on first use; do not enrol a
+  signer by trust on first use from such an envelope.
 - **`agent_id`.** A pin ties an ML-DSA key to an Ed25519 key. Neither is tied to
   an `agent_id` by this library; that boundary (above) is unchanged.
 

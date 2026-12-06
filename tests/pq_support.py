@@ -96,6 +96,16 @@ def issue(signing_key: str, pq: Any = None, **kw: Any) -> dict[str, Any]:
     return issue_envelope(signing_key, **fields)
 
 
+def issue_with_member(signing_key: str, value: Any, **kw: Any) -> dict[str, Any]:
+    """An envelope whose ``params`` carries ``value`` under the reserved member,
+    signed by ``signing_key``. ``issue_envelope`` refuses to make one, so it is
+    built the way the 0.1.0 issuer (which did not refuse it) or a holder of the
+    Ed25519 key could: issue a plain envelope, add the member, re-sign."""
+    env = issue(signing_key, **kw)
+    env["action"]["params"][PQ_PARAMS_KEY] = value
+    return resign(env, signing_key)
+
+
 def pq_signer(alg: str = "ml-dsa-65", seed: bytes | None = None) -> Signer:
     """A fresh ML-DSA signer, or the one derived from ``seed``."""
     from sm_signing import SigAlg, generate_secret, load_signer

@@ -149,7 +149,11 @@ What to know before turning it on:
   `stellarminds.ai.hybrid_signatures`. That is the only place the 0.1.0 verifier
   tolerates an unknown member: it rejects a ninth field. The reserved member is
   not an action parameter. Code that compares or interprets `params` must skip
-  it (`sm_aae.PQ_PARAMS_KEY` is the name).
+  it (`sm_aae.PQ_PARAMS_KEY` is the name). `issue_envelope` refuses `params`
+  that already contain it, with or without `pq_signer`: if your `params` come
+  from a requester, remove that member or refuse the request. An envelope 0.1.0
+  issued with that member in `params` is judged as a hybrid envelope; under
+  `pq_policy="classical"` it verifies as before.
 - **`auto` is a migration policy, not a defence.** Someone who can forge the
   Ed25519 signature can remove the post-quantum signature and re-sign, or replace
   it with one made by a key of their own. `auto` accepts both. `pq-required`

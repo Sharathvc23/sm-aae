@@ -55,6 +55,7 @@ from pq_support import (
     flip_pq_signature,
     forge,
     issue,
+    issue_with_member,
     kid_of,
     new_key,
     pq_signer,
@@ -126,7 +127,7 @@ def _rejected_at_pq(res: VerifyResult, reason: str, status: str = "failed") -> N
 
 
 def test_issue_refuses_a_container_from_two_sources(sk: str, pq: Signer) -> None:
-    with pytest.raises(ValueError, match="already has"):
+    with pytest.raises(ValueError, match="reserved member"):
         issue(sk, pq, params={PQ_PARAMS_KEY: {"v": 1, "signatures": []}})
     with pytest.raises(ValueError, match="params must be an object"):
         issue(sk, pq, params=["not", "an", "object"])
@@ -150,7 +151,7 @@ def test_issue_refuses_a_signer_that_is_not_ml_dsa(sk: str) -> None:
 
 
 def test_pq_signing_input_needs_a_well_formed_container(sk: str) -> None:
-    broken = issue(sk, params={PQ_PARAMS_KEY: {"v": 1, "signatures": []}})
+    broken = issue_with_member(sk, {"v": 1, "signatures": []})
     with pytest.raises(ValueError, match="non-empty"):
         pq_signing_input(broken)
 
@@ -301,7 +302,7 @@ _ENTRY = {"alg": "ml-dsa-65", "kid": _KID, "sig": "AAAA"}
 def test_malformed_container(sk: str, value: Any) -> None:
     """Whatever sits under the reserved member is the container. A value that is
     not a well-formed version 1 container is a failure, never a skip."""
-    env = issue(sk, params={"amount": 1, PQ_PARAMS_KEY: value})
+    env = issue_with_member(sk, value, params={"amount": 1})
     assert released.verify_envelope(env)
     assert verify_envelope(env, pq_policy="classical")
     for policy in NON_CLASSICAL_POLICIES:
@@ -425,7 +426,7 @@ def test_hostile_envelopes_never_raise(sk: str, pq: Signer, hybrid: dict[str, An
     under ``pq-required``; none makes the verifier raise."""
     candidates: list[Any] = [None, 42, "x", [], {}, {"action": None}, {"action": {"params": 5}}]
     for value in (_deep(40), _deep(500), [[[]]] * 2000, {"v": 1, "signatures": [{}] * 5000}):
-        candidates.append(issue(sk, params={PQ_PARAMS_KEY: value}))
+        candidates.append(issue_with_member(sk, value, params={}))
     for mutate in (
         lambda c: c.__setitem__("x", _deep(40)),
         lambda c: c.__setitem__("signatures", [dict(c["signatures"][0], x=_deep(40))]),

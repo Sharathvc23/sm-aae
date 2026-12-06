@@ -172,7 +172,12 @@ def issue_envelope(
     ``signing_key`` is the hex of a 32-byte Ed25519 private key. ``issued_at``
     is validated (RFC 3339 via :meth:`datetime.fromisoformat`) but never
     generated here. Raises ``ValueError`` on an unknown outcome, a bad key,
-    a malformed ``prev_hash``, or an unparseable timestamp.
+    a malformed ``prev_hash``, an unparseable timestamp, or ``params`` that
+    contains the reserved member ``"stellarminds.ai.hybrid_signatures"``
+    (:data:`sm_aae.PQ_PARAMS_KEY`), with or without ``pq_signer``: that name holds
+    only the container this function builds. ``params`` often describes what a
+    requester asked for: an issuer that copies a requester's ``params`` must
+    remove that member first, or refuse the request.
 
     ``pq_signer`` makes the envelope a **hybrid** envelope (``SPEC.md`` §7): an
     ML-DSA signer (or several) from the ``pq`` extra signs the envelope as well,
@@ -180,12 +185,13 @@ def issue_envelope(
     ``action.params["stellarminds.ai.hybrid_signatures"]``. The Ed25519 signature
     is then computed exactly as for any envelope, over a body that includes that
     container, so the envelope still has eight fields and a verifier that does
-    not know the container accepts it. ``params`` itself is not modified; it
-    must not already use the reserved member. ``include_pq_pub=False`` leaves
-    the ML-DSA public key out of the container (it is 1,952 bytes for
-    ML-DSA-65); a verifier then needs a key resolver.
+    not know the container accepts it. ``params`` itself is not modified.
+    ``include_pq_pub=False`` leaves the ML-DSA public key out of the container
+    (it is 1,952 bytes for ML-DSA-65); a verifier then needs a key resolver.
 
-    Without ``pq_signer`` the envelope is byte-for-byte what it always was.
+    Without ``pq_signer`` the envelope is byte-for-byte what 0.1.0 produced for
+    the same arguments; 0.1.0 also accepted ``params`` holding the reserved
+    member, which is now refused.
     With it, two calls with the same arguments differ, because ML-DSA signing is
     randomized. Raises :class:`sm_aae.PQUnavailableError` if ``pq_signer`` is
     given and the ``pq`` extra is not installed.
@@ -207,12 +213,16 @@ def issue_envelope(
     except (ValueError, TypeError) as exc:
         msg = f"issued_at is not a valid RFC 3339 timestamp: {issued_at!r}"
         raise ValueError(msg) from exc
-    if pq_signer is not None:
-        if not isinstance(params, dict):
-            raise ValueError("params must be an object to carry post-quantum signatures")
-        if PQ_PARAMS_KEY in params:
-            msg = f"params already has {PQ_PARAMS_KEY!r}; pass pq_signer or it, not both"
-            raise ValueError(msg)
+    if isinstance(params, dict) and PQ_PARAMS_KEY in params:
+        # The member is reserved for the container this function builds. Caller
+        # data under that name would be signed as if it were a container.
+        msg = (
+            f"params must not contain the reserved member {PQ_PARAMS_KEY!r}; "
+            "post-quantum signatures are added with pq_signer"
+        )
+        raise ValueError(msg)
+    if pq_signer is not None and not isinstance(params, dict):
+        raise ValueError("params must be an object to carry post-quantum signatures")
     key = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(signing_key))
     envelope: Envelope = {
         "agent_id": agent_id,

@@ -34,6 +34,7 @@ from pq_support import (
     PQ_VECTOR_PATHS,
     REPO_ROOT,
     issue,
+    issue_with_member,
     load_vector,
     new_key,
 )
@@ -113,7 +114,7 @@ def test_a_container_is_not_examined_without_the_extra(no_pq: None) -> None:
     without the extra this verifier does not implement the extension."""
     sk = new_key()
     for value in (None, "text", {"v": 1, "signatures": []}, {"v": 99}):
-        env = issue(sk, params={PQ_PARAMS_KEY: value})
+        env = issue_with_member(sk, value, params={})
         res = verify_envelope_detailed(env)
         assert res.ok and res.pq_present is True
         assert (res.pq_status, res.pq_reason) == ("not-checked", "backend-unavailable")

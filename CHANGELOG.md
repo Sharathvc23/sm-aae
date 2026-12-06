@@ -6,9 +6,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [0.2.0] — 2026-12-06
 
-Optional post-quantum signatures. Additive: the envelope format is unchanged,
-every envelope that verified before verifies now, and without the new arguments
-issuing is byte-for-byte what 0.1.0 produced.
+Optional post-quantum signatures. The envelope format is unchanged, and without
+the new arguments issuing is byte-for-byte what 0.1.0 produced. Every envelope
+that verified under 0.1.0 still verifies under the default policy, with one
+exception: an envelope whose `params` already used the reserved member name
+(see Changed). Two other changes are deliberate: `issue_envelope` refuses that
+member in `params`, and `order_chain` requires a chain to be signed by one key
+(see Changed and Fixed).
 
 ### Added
 
@@ -82,10 +86,20 @@ issuing is byte-for-byte what 0.1.0 produced.
 
 - `SPEC.md` is v0.2: §7 is new, and References is now §8. §3 is unchanged; §4
   adds the rule that a chain is signed by one key (see Fixed).
+- `issue_envelope` refuses `params` that contain the reserved member
+  `stellarminds.ai.hybrid_signatures`, with or without `pq_signer`
+  (`ValueError`). 0.1.0 signed whatever `params` held. The only value an
+  envelope carries under that name is now a container the issuer built itself.
+  An issuer that passes a requester's `params` must remove the member or refuse
+  the request.
 - Under the default policy `auto`, an envelope whose `params` has the reserved
   member is judged by §7: a value there that is not a valid container rejects
-  the envelope, where 0.1.0 accepted any value. `pq_policy="classical"` gives
-  the 0.1.0 verdict for every envelope.
+  the envelope, where 0.1.0 accepted any value. This is the one envelope that
+  verified under 0.1.0 and does not under the default policy now.
+  `pq_policy="classical"` gives the 0.1.0 verdict for every envelope. An
+  envelope issued by 0.1.0 may carry a container its issuer did not make
+  (`SPEC.md` §7.4): trust on first use (`pq_trust_inline_pub`) is not a safe way
+  to enrol a signer from such an envelope.
 
 ### Fixed
 

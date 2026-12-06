@@ -56,6 +56,7 @@ from pq_support import (
     entry,
     forge,
     issue,
+    issue_with_member,
     kid_of,
     new_key,
     pin,
@@ -69,7 +70,6 @@ from pq_support import (
 
 from sm_aae import (
     PQ_KEY_SOURCES,
-    PQ_PARAMS_KEY,
     VerifyResult,
     envelope_hash,
     order_chain,
@@ -757,9 +757,7 @@ def test_a_pin_still_binds_when_the_implementation_is_missing(no_pq: None) -> No
     subject = pq_subject(pubkey_of(sk))
     store = DictStore({subject: ("ml-dsa-65", "sha256:" + "0" * 64)})
     legacy = issue(sk)
-    with_container = issue(
-        sk, params={PQ_PARAMS_KEY: {"v": 1, "signatures": [{"alg": "ml-dsa-65"}]}}
-    )
+    with_container = issue_with_member(sk, {"v": 1, "signatures": [{"alg": "ml-dsa-65"}]})
     for env, reason in ((legacy, "no-container"), (with_container, "backend-unavailable")):
         for policy in NON_CLASSICAL_POLICIES:
             res = verify_envelope_detailed(env, pq_policy=policy, pq_binding_store=cast(Any, store))

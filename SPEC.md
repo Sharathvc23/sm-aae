@@ -68,7 +68,12 @@ verification.
 
 `params` is the one open object of the envelope: its members are chosen by the
 issuer. One member name in it is reserved, `stellarminds.ai.hybrid_signatures`
-(§7). An issuer MUST NOT use that name for anything else.
+(§7). An issuer MUST NOT use that name for anything else, and MUST refuse
+caller-supplied `params` that contain it, whether or not the issuer is adding
+post-quantum signatures: the only value it may sign under that name is a
+container it built itself (§7.3). `params` often describes what a requester
+asked for, so an issuer that copies a requester's `params` removes that member
+first or refuses the request.
 
 ### 3.1 Canonicalization
 
@@ -159,7 +164,9 @@ lets a verifier say what it requires of that signature.
 
 - `sig` and `pubkey` are not removed, replaced or changed.
 - The signer is still named by its Ed25519 key.
-- An envelope that verifies today keeps verifying.
+- An envelope that verifies today keeps verifying, with one exception: a v0.1
+  envelope whose `params` already used the reserved member name is judged as a
+  hybrid envelope (§6).
 
 Hashing is out of scope. SHA-256 is used exactly as in §3.
 
@@ -355,6 +362,16 @@ envelope that is valid without the extension and does not use the reserved
 member, and it rejects every envelope whose post-quantum signature is present,
 checkable and wrong. §7.10 states what it does not give.
 
+**Who can place a container.** The container is inside the bytes the Ed25519
+signature covers, so changing it needs the Ed25519 key, with one exception. An
+issuer that did not refuse the reserved member in caller-supplied `params` (§3),
+which includes every issuer built on the reference library before v0.2, signs
+whatever value the caller put there. For an envelope from such an issuer,
+whoever controlled `params` could have placed a container, well-formed or not,
+without holding any key. A verifier does not trust such a container's key unless
+its resolver or a pin vouches for it, or it has opted in to trust on first use
+(§7.7).
+
 **Chains.** A chain verifier (§4) applies one policy, with the same resolver and
 binding store, to every envelope of the set. A chain is signed by one Ed25519 key
 under every policy (§4), so a resolver and a pin are consulted for one signer
@@ -508,6 +525,10 @@ Ed25519 still holds. `issued_at`, or any other timestamp inside a signed object,
 MUST NOT be used as that record. The same holds for the first pin: pinning a key
 for a signer the verifier has no record of takes the first key it is shown,
 which is why pinning is an explicit act and not a side effect of verification.
+Trust on first use from an envelope whose issuer did not refuse the reserved
+member (§7.4, "Who can place a container") can pin a key chosen by whoever
+supplied that envelope's `params`; enrol such a signer from its key-binding
+object, its resolver entry or a hybrid envelope issued under v0.2 instead.
 
 ### 7.8 Limits and hostile input
 
