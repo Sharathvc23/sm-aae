@@ -24,6 +24,14 @@ Determinism: sorted-key compact JSON canonicalization, deterministic Ed25519
 (RFC 8032), caller-supplied time — identical inputs give byte-identical
 envelopes. Hostile input never raises out of the verifiers.
 
+An envelope MAY also carry post-quantum (ML-DSA, FIPS 204) signatures next to
+its Ed25519 signature (``SPEC.md`` §7). They live in one reserved member of
+``action.params``, so the envelope keeps exactly these eight fields. They are
+optional on both sides: ``issue_envelope(..., pq_signer=...)`` adds them, and the
+``pq_policy`` argument of the verify functions decides what a verifier requires
+of them. See :mod:`sm_aae.pq`. Such an envelope is not byte-reproducible: ML-DSA
+signing is randomized.
+
 Example::
 
     env = issue_envelope(sk_hex, agent_id="a1", verb="read", resource="doc/1",
@@ -36,8 +44,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import (
@@ -45,6 +55,12 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
     Ed25519PublicKey,
 )
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+
+from sm_aae import pq as _pq
+from sm_aae.pq import PQ_PARAMS_KEY, PQKeyResolver
+
+if TYPE_CHECKING:
+    from sm_signing import BindingStore, Signer
 
 Envelope = dict[str, Any]
 """An authorization envelope document (plain dict; see the module docstring)."""
@@ -95,6 +111,47 @@ def envelope_hash(envelope: Envelope) -> str:
     return hashlib.sha256(body).hexdigest()
 
 
+def _with_container(envelope: Envelope, container: dict[str, Any]) -> Envelope:
+    """A copy of ``envelope`` whose hybrid container is ``container``.
+
+    Only ``action`` and ``action.params`` are copied; ``envelope`` is not changed.
+    """
+    body = dict(envelope)
+    action = dict(envelope["action"])
+    action["params"] = {**action["params"], PQ_PARAMS_KEY: container}
+    body["action"] = action
+    return body
+
+
+def _canonical_for(envelope: Envelope) -> Callable[[dict[str, Any]], bytes]:
+    """``container -> bytes``: the canonical bytes of ``envelope`` (no ``sig``)
+    with ``container`` in place of the one it carries. This is the ``C`` of the
+    post-quantum signing input."""
+
+    def canonical_for(container: dict[str, Any]) -> bytes:
+        return canonical_bytes(_with_container(envelope, container))
+
+    return canonical_for
+
+
+def pq_signing_input(envelope: Envelope) -> bytes:
+    """The exact bytes an ML-DSA key signs for a hybrid envelope (``SPEC.md``
+    §7.3): the profile identifier, one zero byte, then the envelope's canonical
+    bytes computed with every container entry's ``sig`` absent.
+
+    Raises ``ValueError`` if ``envelope`` carries no well-formed container, and
+    :class:`sm_aae.PQUnavailableError` without the ``pq`` extra.
+
+    Example::
+
+        message = pq_signing_input(hybrid_env)
+    """
+    present, container = _pq.find_container(envelope)
+    if not present:
+        raise ValueError(f"envelope has no {PQ_PARAMS_KEY!r} member in action.params")
+    return _pq.signing_input(container, _canonical_for(envelope))
+
+
 def issue_envelope(
     signing_key: str,
     *,
@@ -106,6 +163,8 @@ def issue_envelope(
     outcome: str,
     prev_hash: str | None,
     issued_at: str,
+    pq_signer: Signer | Sequence[Signer] | None = None,
+    include_pq_pub: bool = True,
 ) -> Envelope:
     """Build and sign a complete envelope; the only way envelopes are minted.
 
@@ -113,6 +172,22 @@ def issue_envelope(
     is validated (RFC 3339 via :meth:`datetime.fromisoformat`) but never
     generated here. Raises ``ValueError`` on an unknown outcome, a bad key,
     a malformed ``prev_hash``, or an unparseable timestamp.
+
+    ``pq_signer`` makes the envelope a **hybrid** envelope (``SPEC.md`` §7): an
+    ML-DSA signer (or several) from the ``pq`` extra signs the envelope as well,
+    and the signatures are stored in
+    ``action.params["stellarminds.ai.hybrid_signatures"]``. The Ed25519 signature
+    is then computed exactly as for any envelope, over a body that includes that
+    container, so the envelope still has eight fields and a verifier that does
+    not know the container accepts it. ``params`` itself is not modified; it
+    must not already use the reserved member. ``include_pq_pub=False`` leaves
+    the ML-DSA public key out of the container (it is 1,952 bytes for
+    ML-DSA-65); a verifier then needs a key resolver.
+
+    Without ``pq_signer`` the envelope is byte-for-byte what it always was.
+    With it, two calls with the same arguments differ, because ML-DSA signing is
+    randomized. Raises :class:`sm_aae.PQUnavailableError` if ``pq_signer`` is
+    given and the ``pq`` extra is not installed.
 
     Example::
 
@@ -131,6 +206,12 @@ def issue_envelope(
     except (ValueError, TypeError) as exc:
         msg = f"issued_at is not a valid RFC 3339 timestamp: {issued_at!r}"
         raise ValueError(msg) from exc
+    if pq_signer is not None:
+        if not isinstance(params, dict):
+            raise ValueError("params must be an object to carry post-quantum signatures")
+        if PQ_PARAMS_KEY in params:
+            msg = f"params already has {PQ_PARAMS_KEY!r}; pass pq_signer or it, not both"
+            raise ValueError(msg)
     key = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(signing_key))
     envelope: Envelope = {
         "agent_id": agent_id,
@@ -141,6 +222,14 @@ def issue_envelope(
         "issued_at": issued_at,
         "pubkey": key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw).hex(),
     }
+    if pq_signer is not None:
+        # Nested signing (SPEC §7.3): the ML-DSA signature goes first, over the
+        # body without ``sig`` and without any entry's ``sig``; the Ed25519
+        # signature below then covers the finished container.
+        container = _pq.sign_container(
+            pq_signer, _canonical_for(envelope), include_pub=include_pq_pub
+        )
+        envelope = _with_container(envelope, container)
     envelope["sig"] = key.sign(canonical_bytes(envelope)).hex()
     return envelope
 
@@ -177,31 +266,265 @@ def _well_formed(candidate: object) -> Envelope | None:
     return env
 
 
-def verify_envelope(candidate: object) -> bool:
-    """Return whether *candidate* is a well-formed envelope with a valid signature.
+@dataclass(frozen=True)
+class VerifyResult:
+    """The verdict on an envelope, with the two signatures reported separately.
 
-    Recomputes the canonical bytes and verifies ``sig`` under the embedded
-    ``pubkey``. Any mutation of any field — or any structural defect — yields
-    ``False``; hostile input never raises.
+    ``ok`` / ``stage`` / ``detail`` are the verdict. ``stage`` is where
+    verification stopped: ``structure``, ``signature`` (Ed25519),
+    ``pq_signature`` (the post-quantum container, under the policy) or
+    ``accepted``. The remaining fields say what was actually established and
+    never change ``ok`` on their own: ``ok=True`` with
+    ``pq_status="not-checked"`` means the envelope rests on its Ed25519 signature
+    only. Truthiness is ``ok``.
+    """
+
+    ok: bool
+    stage: str
+    detail: str
+    #: The Ed25519 signature: ``True`` verified, ``False`` did not, ``None`` not
+    #: evaluated (verification stopped at ``structure``).
+    classical_ok: bool | None = None
+    #: The envelope carries the post-quantum container (``SPEC.md`` §7.2).
+    pq_present: bool = False
+    #: ``"verified"`` / ``"failed"`` / ``"not-checked"``. Not-checked is not verified.
+    pq_status: str = _pq.PQ_NOT_CHECKED
+    #: Why ``pq_status`` is what it is (``SPEC.md`` §7.6). Verified:
+    #: ``verified``. Not checked: ``policy-classical``, ``no-container``,
+    #: ``key-unavailable``, ``key-untrusted`` (the signature verifies, but only
+    #: under the envelope's own ``pub``, and the policy needs a key the verifier
+    #: trusts), ``backend-unavailable``. Failed: ``malformed-container``,
+    #: ``unknown-alg``, ``kid-mismatch``, ``key-conflict`` (``pub`` is not the key
+    #: the resolver returned), ``bad-signature``, ``binding-mismatch``,
+    #: ``invalid-subject`` (a binding store was given and ``pubkey`` is not a key
+    #: that can name a signer), ``resolver-error``, ``canonicalizer-error``.
+    #: ``not-evaluated`` when the check did not run.
+    pq_reason: str = _pq.PQ_NOT_EVALUATED
+    #: One sentence about the post-quantum outcome, for a human.
+    pq_detail: str = ""
+    #: Where the ML-DSA key behind ``pq_status`` came from: ``"resolver"`` (the
+    #: verifier's key resolver), ``"pinned"`` (the key pinned for the signer) or
+    #: ``"inline"`` (only the envelope's own ``pub`` vouches for it). ``None``
+    #: when no key was used.
+    pq_key_source: str | None = None
+    #: The binding store held a pin for the signer, so a verified signature from
+    #: the pinned key was required, under ``auto`` as well as ``pq-required``.
+    pq_pin_required: bool = False
+
+    @property
+    def pq_verified(self) -> bool | None:
+        """``True`` verified, ``False`` failed, ``None`` not checked."""
+        if self.pq_status == _pq.PQ_VERIFIED:
+            return True
+        if self.pq_status == _pq.PQ_FAILED:
+            return False
+        return None
+
+    def __bool__(self) -> bool:
+        """Truthiness is ``ok`` — the decision, not the post-quantum status."""
+        return self.ok
+
+
+def _check_pq_args(
+    pq_policy: str,
+    pq_key_resolver: PQKeyResolver | None,
+    pq_binding_store: BindingStore | None,
+    pq_trust_inline_pub: bool,
+    pq_pin_new: bool,
+) -> None:
+    """Reject post-quantum arguments that are programming errors. They raise
+    instead of returning a verdict: an unknown policy must not silently select a
+    weaker one, and a switch that widens what is trusted or writes a pin must be
+    an actual ``bool``, not something truthy."""
+    _pq.check_policy(pq_policy)
+    for name, value in (("pq_trust_inline_pub", pq_trust_inline_pub), ("pq_pin_new", pq_pin_new)):
+        if not isinstance(value, bool):
+            raise TypeError(f"{name} must be a bool, got {type(value).__name__}")
+    if pq_pin_new and pq_binding_store is None:
+        # It would otherwise look like enrolment that never happens.
+        raise ValueError("pq_pin_new needs pq_binding_store: there is nowhere to pin a key")
+    if pq_key_resolver is not None and not callable(pq_key_resolver):
+        raise TypeError("pq_key_resolver must be callable: (alg, kid) -> public key bytes or None")
+    if pq_binding_store is not None and not (
+        callable(getattr(pq_binding_store, "get", None))
+        and callable(getattr(pq_binding_store, "pin", None))
+    ):
+        raise TypeError(
+            "pq_binding_store must provide get(subject) and pin(subject, alg, kid, *, pub=None)"
+        )
+
+
+def verify_envelope_detailed(
+    candidate: object,
+    *,
+    pq_policy: str = "auto",
+    pq_key_resolver: PQKeyResolver | None = None,
+    pq_binding_store: BindingStore | None = None,
+    pq_trust_inline_pub: bool = False,
+    pq_pin_new: bool = False,
+) -> VerifyResult:
+    """Verify an envelope and report the Ed25519 and post-quantum outcomes separately.
+
+    The structure (exactly eight fields) and the Ed25519 signature are checked
+    as always and must hold under every policy; a failure is reported at stage
+    ``structure`` or ``signature``. What a post-quantum container (``SPEC.md``
+    §7) adds is decided by ``pq_policy``:
+
+    * ``"classical"``: the container is ignored, and so are the resolver and the
+      binding store.
+    * ``"auto"`` (default): a container that can be checked (the ``pq`` extra is
+      installed and a key is available) must verify. A wrong signature, a ``kid``
+      that does not match the key, a malformed container or an unknown ``alg``
+      rejects the envelope at stage ``pq_signature``. A container that cannot be
+      checked leaves the envelope accepted on its Ed25519 signature, with
+      ``pq_status == "not-checked"``. A key that comes from the envelope's own
+      ``pub`` counts here and is reported as ``pq_key_source == "inline"``.
+    * ``"pq-required"``: a container must be present, no entry may fail, and at
+      least one entry must verify **under a key the verifier trusts**: one that
+      ``pq_key_resolver`` returned, or the one pinned for the signer in
+      ``pq_binding_store``. A signature that verifies only under the envelope's
+      own ``pub`` does not count (``not-checked`` / ``key-untrusted``): whoever
+      can forge the Ed25519 signature can put any key in ``pub``. A missing
+      container, a missing key and a missing ``pq`` extra all reject at stage
+      ``pq_signature``. With neither a resolver nor a pin, every envelope is
+      rejected.
+
+    **Keys.** ``pq_key_resolver(alg, kid)`` is asked for every entry, with or
+    without ``pub``, and a key it returns is the one that is used; an entry whose
+    ``pub`` is a different key fails (``key-conflict``). Otherwise the key is the
+    entry's ``pub``, or the key recorded in the signer's pin. A resolver that
+    raises or returns something other than key bytes or ``None`` rejects the
+    envelope (``resolver-error``).
+
+    **Binding store.** ``pq_binding_store`` holds one pinned ML-DSA key per
+    signer. It is read, never written, unless ``pq_pin_new`` is set. It is
+    looked up under :func:`sm_aae.pq_subject` of the envelope's ``pubkey``: the
+    Ed25519 key that verified ``sig``, as a ``did:key``. It names the key, not
+    ``agent_id``. If the signer has a pin, the pin is a commitment under
+    ``"auto"`` as well as ``"pq-required"``: a signature from the pinned key
+    must verify. An envelope with no container, or one that cannot be checked,
+    is rejected (``pq_pin_required`` is true), and a verified signature from any
+    other key is rejected with ``binding-mismatch``. A store without a pin for
+    the signer changes nothing. It is not consulted under ``"classical"``.
+
+    ``pq_trust_inline_pub=True`` lets a key from ``pub`` alone satisfy
+    ``"pq-required"``. That is trust on first use: it shows that *some* ML-DSA key
+    signed the envelope, not that the key is the signer's, and adds nothing
+    against a forged Ed25519 signature. ``pq_pin_new=True`` pins the signer's key
+    when it has no pin yet, the envelope is accepted and every entry verified
+    (the strongest suite present); under ``"pq-required"`` that is a key the
+    resolver vouches for, unless ``pq_trust_inline_pub`` is also set. It needs
+    ``pq_binding_store``.
+
+    Never raises for a bad envelope. An unknown ``pq_policy``, a non-``bool``
+    switch, a resolver or store of the wrong shape and ``pq_pin_new`` without a
+    store are programming errors and raise. An exception raised by the binding
+    store itself propagates.
 
     Example::
 
-        assert verify_envelope(env)
+        result = verify_envelope_detailed(env, pq_policy="pq-required",
+                                          pq_key_resolver=my_keys.get_key)
+        assert result.ok and result.pq_status == "verified"
     """
+    _check_pq_args(pq_policy, pq_key_resolver, pq_binding_store, pq_trust_inline_pub, pq_pin_new)
     env = _well_formed(candidate)
     if env is None:
-        return False
+        return VerifyResult(
+            False,
+            "structure",
+            "not a well-formed envelope",
+            pq_present=_pq.find_container(candidate)[0],
+        )
+    present, container = _pq.find_container(env)
     try:
         pub = Ed25519PublicKey.from_public_bytes(bytes.fromhex(str(env["pubkey"])))
         pub.verify(bytes.fromhex(str(env["sig"])), canonical_bytes(env))
     except (InvalidSignature, ValueError, TypeError, RecursionError):
         # TypeError / RecursionError: ``params`` holds something that is not JSON
         # (a set, mixed key types) or is nested too deeply to serialize.
-        return False
-    return True
+        #
+        # The post-quantum check is not run on an envelope whose Ed25519
+        # signature failed: it is rejected either way, and nothing may be pinned
+        # from it.
+        return VerifyResult(
+            False,
+            "signature",
+            "Ed25519 signature does not verify",
+            classical_ok=False,
+            pq_present=present,
+        )
+    checked = _pq.check(
+        present,
+        container,
+        _canonical_for(env),
+        policy=pq_policy,
+        resolver=pq_key_resolver,
+        binding_store=pq_binding_store,
+        # The Ed25519 signature just verified under the key this did:key names.
+        subject=_pq.pq_subject(str(env["pubkey"])),
+        trust_inline_pub=pq_trust_inline_pub,
+        pin_new=pq_pin_new,
+    )
+    return VerifyResult(
+        checked.accepted,
+        "accepted" if checked.accepted else "pq_signature",
+        "envelope verifies" if checked.accepted else checked.detail,
+        classical_ok=True,
+        pq_present=checked.present,
+        pq_status=checked.status,
+        pq_reason=checked.reason,
+        pq_detail=checked.detail,
+        pq_key_source=checked.key_source,
+        pq_pin_required=checked.pin_required,
+    )
 
 
-def order_chain(envelopes: list[Envelope]) -> list[Envelope] | None:
+def verify_envelope(
+    candidate: object,
+    *,
+    pq_policy: str = "auto",
+    pq_key_resolver: PQKeyResolver | None = None,
+    pq_binding_store: BindingStore | None = None,
+    pq_trust_inline_pub: bool = False,
+    pq_pin_new: bool = False,
+) -> bool:
+    """Return whether *candidate* is a well-formed envelope with a valid signature.
+
+    Recomputes the canonical bytes and verifies ``sig`` under the embedded
+    ``pubkey``. Any mutation of any field — or any structural defect — yields
+    ``False``; hostile input never raises.
+
+    For an envelope that carries post-quantum signatures (``SPEC.md`` §7) the
+    ``pq_*`` arguments decide what is required of them; they are those of
+    :func:`verify_envelope_detailed`, and this function returns that result's
+    ``ok``. With the default ``pq_policy="auto"`` an envelope without a container
+    is judged exactly as before. ``True`` does not say that a post-quantum
+    signature was verified: use :func:`verify_envelope_detailed` to learn that,
+    or pass ``pq_policy="pq-required"`` to require it.
+
+    Example::
+
+        assert verify_envelope(env)
+    """
+    return verify_envelope_detailed(
+        candidate,
+        pq_policy=pq_policy,
+        pq_key_resolver=pq_key_resolver,
+        pq_binding_store=pq_binding_store,
+        pq_trust_inline_pub=pq_trust_inline_pub,
+        pq_pin_new=pq_pin_new,
+    ).ok
+
+
+def order_chain(
+    envelopes: list[Envelope],
+    *,
+    pq_policy: str = "auto",
+    pq_key_resolver: PQKeyResolver | None = None,
+    pq_binding_store: BindingStore | None = None,
+    pq_trust_inline_pub: bool = False,
+) -> list[Envelope] | None:
     """Order one agent's envelopes into its unique causal chain, or ``None``.
 
     Accepts envelopes in any order; returns them genesis-first, or ``None``
@@ -212,15 +535,35 @@ def order_chain(envelopes: list[Envelope]) -> list[Envelope] | None:
     deleted interior link), two envelopes sharing a predecessor (a fork), or
     duplicates. An empty list is the empty chain.
 
+    Every envelope is verified with :func:`verify_envelope` under the ``pq_*``
+    arguments given here, so under ``pq_policy="pq-required"`` a chain is intact
+    only if each of its envelopes carries a post-quantum signature that verifies
+    under a key the verifier trusts. Hybrid and plain envelopes chain together:
+    ``prev_hash`` covers the full signed envelope either way.
+
+    There is no ``pq_pin_new`` here on purpose. The set is unordered, and a pin
+    made while walking it would change the verdict on the envelopes that come
+    after it in the list: the result would depend on the order they were given
+    in. ``pq_binding_store`` is only read. To enrol a signer's key, call
+    :func:`verify_envelope` with ``pq_pin_new=True`` on one envelope.
+
     Example::
 
         ordered = order_chain([env_b, env_a])
         assert ordered is not None and ordered[0]["prev_hash"] is None
     """
+    _check_pq_args(pq_policy, pq_key_resolver, pq_binding_store, pq_trust_inline_pub, False)
     if not envelopes:
         return []
-    if any(not verify_envelope(e) for e in envelopes):
-        return None
+    for candidate in envelopes:
+        if not verify_envelope(
+            candidate,
+            pq_policy=pq_policy,
+            pq_key_resolver=pq_key_resolver,
+            pq_binding_store=pq_binding_store,
+            pq_trust_inline_pub=pq_trust_inline_pub,
+        ):
+            return None
     if len({str(e["agent_id"]) for e in envelopes}) != 1:
         return None
     by_hash: dict[str, Envelope] = {}

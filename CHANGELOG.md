@@ -4,7 +4,78 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.2.0] — 2026-12-06
+
+Optional post-quantum signatures. Additive: the envelope format is unchanged,
+every envelope that verified before verifies now, and without the new arguments
+issuing is byte-for-byte what 0.1.0 produced.
+
+### Added
+
+- **Post-quantum signatures on envelopes** (`SPEC.md` §7). An envelope can carry
+  an ML-DSA (FIPS 204) signature next to its Ed25519 signature. `sig` and
+  `pubkey` are unchanged and the envelope still has exactly eight fields.
+- **Where it lives.** The released 0.1.0 verifier rejects a ninth top-level
+  member and a fourth `action` member; `action.params` is the only object it
+  leaves open. The signatures are therefore stored in
+  `action.params["stellarminds.ai.hybrid_signatures"] = {"v": 1, "signatures":
+  [{"alg", "kid", "sig", "pub"?}]}`. The Ed25519 signature covers that member,
+  and the 0.1.0 verifier accepts such an envelope as it accepts any other. The
+  member name is now reserved in `params`; it is not an action parameter, and
+  code that compares or interprets `params` must skip it
+  (`sm_aae.PQ_PARAMS_KEY`).
+- **`issue_envelope(..., pq_signer=None, include_pq_pub=True)`.** `pq_signer`
+  is an ML-DSA signer (or several) from the new `pq` extra. Signing is nested:
+  ML-DSA signs `b"sm-signing/hybrid/v1\x00"` followed by the envelope's normal
+  canonical bytes without any `sig`; the Ed25519 signature is then computed as
+  always, over the finished container. `include_pq_pub=False` leaves the
+  1,952-byte public key out. The caller's `params` is not modified. A hybrid
+  envelope is not byte-reproducible, because ML-DSA signing is randomized.
+- **`verify_envelope(candidate, *, pq_policy="auto", pq_key_resolver=None,
+  pq_binding_store=None, pq_trust_inline_pub=False, pq_pin_new=False)`**, still
+  returning a `bool`, and the same keyword arguments, except `pq_pin_new`, on
+  `order_chain` (it only reads the store). The Ed25519 signature must verify
+  under every policy. Then:
+  - `"classical"` ignores the container, the resolver and the store;
+  - `"auto"` (default) requires a container that can be checked to verify, and
+    accepts one that cannot be checked on the Ed25519 signature;
+  - `"pq-required"` requires a signature verified under a key the verifier
+    trusts: one from `pq_key_resolver`, or the one pinned for the signer in
+    `pq_binding_store`. The envelope's own `pub` is not such a key unless
+    `pq_trust_inline_pub=True`. Missing container, key or `pq` extra: rejected.
+  The resolver is asked for every signature and wins over `pub`. A pin makes
+  `auto` as strict as `pq-required` for that signer. Nothing is pinned unless
+  `pq_pin_new=True`. An unknown `pq_policy` raises.
+- **`verify_envelope_detailed(...) -> VerifyResult`**: the same check, reporting
+  `ok`, `stage` (`structure`, `signature`, `pq_signature`, `accepted`),
+  `classical_ok`, `pq_present`, `pq_status` (`verified` / `failed` /
+  `not-checked`), `pq_reason`, `pq_detail`, `pq_key_source` (`resolver` /
+  `pinned` / `inline`), `pq_pin_required` and `pq_verified`.
+- `pq_signing_input(envelope)`, `pq_subject(pubkey)` (the `did:key` a signer's
+  key is pinned under), `pq_available()`, `PQUnavailableError`, and the
+  constants `PQ_PARAMS_KEY`, `PQ_PROFILE`, `PQ_POLICIES`, `PQ_STATUSES`,
+  `PQ_KEY_SOURCES`.
+- **Optional extra `pq`** (`pip install 'sm-aae[pq]'`), which installs
+  `sm-signing[pq]>=0.3.1`. It is imported lazily. Without it the library imports
+  and behaves as before: a container is reported `not-checked` /
+  `backend-unavailable` under `auto`, rejected under `pq-required`, and issuing
+  with `pq_signer` raises `PQUnavailableError`.
+- **Stored vectors.** `vectors/aae/0.1/envelopes.json`: plain envelopes written
+  by the published 0.1.0 wheel, which this release reproduces byte for byte.
+  `vectors/aae/0.1-pq-signatures/`: ten vectors for §7, each stating the verdict
+  of a verifier without the extension and, per policy and verifier
+  configuration, of one with it. The 0.1.0 verifier's source is kept in the test
+  suite and run against every hybrid envelope the tests issue.
+- CI installs the `pq` extra and sets `SM_AAE_REQUIRE_PQ=1`, so the
+  post-quantum tests fail instead of being skipped if the extra is missing.
+
+### Changed
+
+- `SPEC.md` is v0.2: §7 is new, and References is now §8. §3–§4 are unchanged.
+- Under the default policy `auto`, an envelope whose `params` has the reserved
+  member is judged by §7: a value there that is not a valid container rejects
+  the envelope, where 0.1.0 accepted any value. `pq_policy="classical"` gives
+  the 0.1.0 verdict for every envelope.
 
 ### Fixed
 

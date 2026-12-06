@@ -1,0 +1,162 @@
+{
+  "description": "Plain (Ed25519-only) envelopes. Deterministic: an implementation must reproduce each 'envelope' byte for byte from its 'inputs' and 'private_key' (hex of a 32-byte Ed25519 seed; test material, never use these keys). 'canonical_sha256' is the SHA-256 of the signing input (SPEC.md 3.1); 'envelope_hash' is SPEC.md 3.3. Cases 01 to 03 form one chain, in order.",
+  "produced_by": "sm-aae 0.1.0",
+  "cases": [
+    {
+      "id": "plain-01-genesis-authorized",
+      "private_key": "6161652d766563746f722d6973737565722d736565642d333262797465732121",
+      "inputs": {
+        "agent_id": "agent-1",
+        "verb": "read",
+        "resource": "doc/1",
+        "params": {},
+        "policy_id": "rule:read-allow",
+        "outcome": "authorized",
+        "issued_at": "2026-07-04T00:00:00+00:00",
+        "prev_hash": null
+      },
+      "envelope": {
+        "agent_id": "agent-1",
+        "action": {
+          "verb": "read",
+          "resource": "doc/1",
+          "params": {}
+        },
+        "policy_id": "rule:read-allow",
+        "outcome": "authorized",
+        "prev_hash": null,
+        "issued_at": "2026-07-04T00:00:00+00:00",
+        "pubkey": "3844341f7d920f98ef6556690383bec9dbdad7a1522af9485d78889436909055",
+        "sig": "3a2855cc0e89d80689bc7e2cdbe21d340306e4ac3cf0d411c14f473025091c529f0847b476a19cb53c9cae7f693662a80343c6785a937ed7238923503b529705"
+      },
+      "canonical_sha256": "9941c8bca01af668e18bedf402064f6aec7e1953d3b369a68a07052108874239",
+      "envelope_hash": "ec3c36af39b36d454ec57fc4ec07b222d8cb77e9fc4e00cbad44623c9e70a209"
+    },
+    {
+      "id": "plain-02-denied-successor",
+      "private_key": "6161652d766563746f722d6973737565722d736565642d333262797465732121",
+      "inputs": {
+        "agent_id": "agent-1",
+        "verb": "spend",
+        "resource": "treasury",
+        "params": {
+          "amount": 100,
+          "currency": "EUR"
+        },
+        "policy_id": "rule:deny",
+        "outcome": "denied",
+        "issued_at": "2026-07-04T00:01:00+00:00",
+        "prev_hash": "ec3c36af39b36d454ec57fc4ec07b222d8cb77e9fc4e00cbad44623c9e70a209"
+      },
+      "envelope": {
+        "agent_id": "agent-1",
+        "action": {
+          "verb": "spend",
+          "resource": "treasury",
+          "params": {
+            "amount": 100,
+            "currency": "EUR"
+          }
+        },
+        "policy_id": "rule:deny",
+        "outcome": "denied",
+        "prev_hash": "ec3c36af39b36d454ec57fc4ec07b222d8cb77e9fc4e00cbad44623c9e70a209",
+        "issued_at": "2026-07-04T00:01:00+00:00",
+        "pubkey": "3844341f7d920f98ef6556690383bec9dbdad7a1522af9485d78889436909055",
+        "sig": "0fcdb4afca0d9a5dc8cdc3e75d66e47aadaf8a8b64f7f9d882fdb9a745b26c4353112f5e16151d1aea36d09ef7336645ca4109048af1f57fc559e8cb12877703"
+      },
+      "canonical_sha256": "c5ffcc85b0a7c24838472d70cfddf218bf538933468f12125deb1377b0682098",
+      "envelope_hash": "40ea145465c9d7f06ee9ddab9972cb54978ee53ad1618ca6cb942565a2d465cc"
+    },
+    {
+      "id": "plain-03-conditional-nested-params",
+      "private_key": "6161652d766563746f722d6973737565722d736565642d333262797465732121",
+      "inputs": {
+        "agent_id": "agent-1",
+        "verb": "send",
+        "resource": "mail/outbox",
+        "params": {
+          "to": [
+            "ops@example.org",
+            "audit@example.org"
+          ],
+          "subject": "Café ☕ receipt",
+          "limits": {
+            "max_bytes": 1048576,
+            "attachments": false,
+            "expires": null
+          },
+          "z": 0,
+          "a": -1
+        },
+        "policy_id": "rule:mail/review-required",
+        "outcome": "conditional",
+        "issued_at": "2026-07-04T00:02:00Z",
+        "prev_hash": "40ea145465c9d7f06ee9ddab9972cb54978ee53ad1618ca6cb942565a2d465cc"
+      },
+      "envelope": {
+        "agent_id": "agent-1",
+        "action": {
+          "verb": "send",
+          "resource": "mail/outbox",
+          "params": {
+            "to": [
+              "ops@example.org",
+              "audit@example.org"
+            ],
+            "subject": "Café ☕ receipt",
+            "limits": {
+              "max_bytes": 1048576,
+              "attachments": false,
+              "expires": null
+            },
+            "z": 0,
+            "a": -1
+          }
+        },
+        "policy_id": "rule:mail/review-required",
+        "outcome": "conditional",
+        "prev_hash": "40ea145465c9d7f06ee9ddab9972cb54978ee53ad1618ca6cb942565a2d465cc",
+        "issued_at": "2026-07-04T00:02:00Z",
+        "pubkey": "3844341f7d920f98ef6556690383bec9dbdad7a1522af9485d78889436909055",
+        "sig": "e831745436c1d643f52bc3b9978c011da54103063ddf9515acc94e806f694b20b2fab69a0aaeb37310fe9fae0eb598c631a9a447d7b3557b629a83ec85e2020f"
+      },
+      "canonical_sha256": "17e6a4882883094b7e5062a53410e0103707fc4508b03a9a8c1a8f9e387a47cf",
+      "envelope_hash": "43cf63b3c8581103db9de8afdf2eaa6ae466d689fdc2b96f77513fa451797aa9"
+    },
+    {
+      "id": "plain-04-other-agent-other-key",
+      "private_key": "6161652d766563746f722d7365636f6e642d736565642d333262797465732121",
+      "inputs": {
+        "agent_id": "did:example:agent-2",
+        "verb": "delete",
+        "resource": "doc/1",
+        "params": {
+          "reason": "retention"
+        },
+        "policy_id": "",
+        "outcome": "denied",
+        "issued_at": "2026-12-01T09:30:00.250000-08:00",
+        "prev_hash": null
+      },
+      "envelope": {
+        "agent_id": "did:example:agent-2",
+        "action": {
+          "verb": "delete",
+          "resource": "doc/1",
+          "params": {
+            "reason": "retention"
+          }
+        },
+        "policy_id": "",
+        "outcome": "denied",
+        "prev_hash": null,
+        "issued_at": "2026-12-01T09:30:00.250000-08:00",
+        "pubkey": "2e1ba3e53459398e13cd1aadf398931fe7c30b32bbe185bd08f6e872f61f8e9d",
+        "sig": "9053d877293265441aedc93fd8f72cb7f2c5355b1f1a3fb8b6cc4f0e51520ff87294cb5f38cfd3634b18591e432c788da0add9a33facb1485d963abcb4184b07"
+      },
+      "canonical_sha256": "831d21be709ca5700205bac7bdb514591dad6d987046446bb17adb1aa9d4378b",
+      "envelope_hash": "e6f8322051bb4f3c4c8923a5f454be9f05b059dc7d5d83b55317ce1a223883a1"
+    }
+  ]
+}

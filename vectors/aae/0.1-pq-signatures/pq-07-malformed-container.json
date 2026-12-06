@@ -1,0 +1,48 @@
+{
+  "id": "pq-07-malformed-container",
+  "description": "The reserved member is present but is not a version 1 container ('v' is 2). A malformed container is a failure under 'auto' and 'pq-required'.",
+  "spec_ref": "SPEC.md \u00a77.2, \u00a77.8",
+  "profile": "pq-signatures",
+  "expected_outcome": "verify_pass",
+  "expected_pq": {
+    "auto": {
+      "outcome": "pq_signature_fail",
+      "pq_status": "failed",
+      "pq_reason": "malformed-container"
+    },
+    "pq-required": {
+      "outcome": "pq_signature_fail",
+      "pq_status": "failed",
+      "pq_reason": "malformed-container"
+    }
+  },
+  "private_keys": {
+    "issuer": "6161652d766563746f722d6973737565722d736565642d333262797465732121",
+    "pq_issuer": "6161652d766563746f722d70712d6973737565722d736565642d333262792121"
+  },
+  "envelope": {
+    "agent_id": "agent-1",
+    "action": {
+      "verb": "read",
+      "resource": "doc/9",
+      "params": {
+        "stellarminds.ai.hybrid_signatures": {
+          "v": 2,
+          "signatures": [
+            {
+              "alg": "ml-dsa-65",
+              "kid": "sha256:c099cba9a8f9d08776104101ae98c8ffab02055b69abfb66b03bd9aad291b67c",
+              "sig": "AAAA"
+            }
+          ]
+        }
+      }
+    },
+    "policy_id": "rule:read-allow",
+    "outcome": "authorized",
+    "prev_hash": null,
+    "issued_at": "2026-12-05T10:30:00+00:00",
+    "pubkey": "3844341f7d920f98ef6556690383bec9dbdad7a1522af9485d78889436909055",
+    "sig": "329da93e61cefab28d043dc1bcf158f5872998fcab69bc77e0d6fc3010ad3de9e03b264e939920312563d4821072228b670ff92e45153af7a7863a4dc3cd3403"
+  }
+}

@@ -16,8 +16,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
-      - run: pip install -e ".[dev]"
+      # `pq` is the optional post-quantum signatures extra. It is installed here so
+      # the hybrid-signature tests run in CI instead of being skipped.
+      - run: pip install -e ".[dev,pq]"
       - run: ruff check .
       - run: ruff format --check .
       - run: mypy sm_aae
       - run: coverage run -m pytest && coverage report
+        env:
+          # The post-quantum tests skip when the `pq` extra is missing. In CI that
+          # must be a failure, never a skip.
+          SM_AAE_REQUIRE_PQ: "1"

@@ -56,12 +56,62 @@ caller-asserted. sm-aae does not provide a trusted clock.
 **Key custody and revocation.** Generation, storage, rotation, and revocation of
 the signing key are out of scope.
 
+## Post-quantum signatures (optional)
+
+An envelope may carry an ML-DSA (FIPS 204) signature next to its Ed25519
+signature ([`SPEC.md`](SPEC.md) §7). The threat it answers is a forged Ed25519
+signature on a record that is still being relied on after Ed25519 can be broken.
+
+**What it defends, and when.** The post-quantum signature covers every field the
+Ed25519 signature covers, `pubkey` included, and the Ed25519 signature covers
+the post-quantum signature. A verifier that **requires** a post-quantum
+signature under a key it already trusts (`pq_policy="pq-required"` with a key
+resolver, or a pinned key for the signer) rejects:
+- an envelope whose content was changed and re-signed with a forged Ed25519
+  signature;
+- an envelope whose post-quantum signature was removed, or replaced by one made
+  with another ML-DSA key;
+- an envelope moved under another Ed25519 key.
+
+**What it does NOT defend.**
+- **`auto` against an Ed25519 forger.** The default policy checks a post-quantum
+  signature when one is present and can be checked. Someone who can forge the
+  Ed25519 signature can remove it and re-sign, or replace it with one made by a
+  key of their own; `auto` accepts both, and reports the first as "no container"
+  and the second as verified under an `inline` key. `auto` exists so that hybrid
+  and plain envelopes can coexist while verifiers and signers migrate.
+- **A verifier that does not implement it.** The released 0.1.0 verifier, and
+  this library under `pq_policy="classical"`, accept a hybrid envelope on its
+  Ed25519 signature and check nothing else.
+- **A binding made after the break.** Which ML-DSA key belongs to which Ed25519
+  key is known from the verifier's own record: its resolver, or a pin. Once
+  Ed25519 is breakable, a forger can produce a perfectly consistent envelope
+  that ties its own ML-DSA key to anyone's Ed25519 key. Only a record made
+  before that point tells the two apart. Pin or log early. A timestamp inside a
+  signed object is not such a record.
+- **`agent_id`.** A pin ties an ML-DSA key to an Ed25519 key. Neither is tied to
+  an `agent_id` by this library; that boundary (above) is unchanged.
+- **Signers standing in for one another through a shared resolver.** A resolver
+  is a set of trusted keys looked up by key identifier. It does not know which
+  signer a key belongs to. Use pins where that matters.
+
+**Fail closed.** A post-quantum signature that is present and wrong, an unknown
+algorithm, a malformed or oversized container, and a key lookup that fails are
+rejections under `auto` and `pq-required`, never skips. Without the `pq` extra a
+container cannot be checked: `auto` reports it as not checked, `pq-required`
+rejects, and a pinned signer's envelopes are rejected under `auto` as well.
+Verification never records a key unless explicitly asked to.
+
 ## Determinism note
 
 Equal inputs produce byte-identical envelopes (sorted-key compact JSON,
 deterministic Ed25519, caller-supplied time). This is a correctness property, not
 a security one, but it is what lets two independent implementations agree
 byte-for-byte and lets a chain be reproduced exactly.
+
+It holds for envelopes without a post-quantum signature. ML-DSA signing is
+randomized, so issuing the same hybrid envelope twice gives two different
+envelopes; a hybrid envelope is issued once and verified, not reproduced.
 
 ---
 

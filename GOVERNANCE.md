@@ -4,7 +4,7 @@
 
 | In scope | Out of scope |
 | --- | --- |
-| the eight-field envelope, its canonicalization + Ed25519 signature, and per-agent chain verification | policy authoring/evaluation (the caller supplies `policy_id` + `outcome`), identity issuance + key custody + revocation, transport, storage, rendering |
+| the eight-field envelope, its canonicalization + Ed25519 signature, the optional post-quantum signature carried in `action.params` (SPEC §7), and per-agent chain verification | policy authoring/evaluation (the caller supplies `policy_id` + `outcome`), identity issuance + key custody + revocation, transport, storage, rendering |
 
 The primitive owns one thing — a signed, checkable record of a pre-action verdict
 and its place in an agent's history. Anything outside the table belongs to a

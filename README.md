@@ -34,6 +34,10 @@ Canonicalization is sorted-key, compact-separator JSON over the envelope without
 `sig`. Everything is deterministic: identical inputs produce byte-identical
 envelopes, and hostile input never raises out of the verifiers.
 
+An envelope can also carry a post-quantum signature next to the Ed25519 one. It
+is optional and adds no field: see
+[Post-quantum signatures](#post-quantum-signatures-optional).
+
 ## Install
 
 ```bash
@@ -41,6 +45,7 @@ pip install sm-aae
 ```
 
 Runtime dependency: [`cryptography`](https://pypi.org/project/cryptography/) only.
+The optional `pq` extra (`pip install 'sm-aae[pq]'`) adds post-quantum signatures.
 
 ## Use
 
@@ -69,15 +74,116 @@ assert order_chain([refused, granted]) == [granted, refused]  # recovers the cau
 don't form exactly one intact chain — it rejects gaps (a deleted interior link),
 forks, duplicates, and a `prev_hash` that reaches into another agent's chain.
 
+## Post-quantum signatures (optional)
+
+Envelopes are audit records: they are kept for years, and an Ed25519 signature
+would not survive a large quantum computer. An envelope can carry a second
+signature, ML-DSA (FIPS 204), next to the Ed25519 one. Nothing is replaced: the
+envelope still has exactly eight fields, `sig` and `pubkey` are what they always
+were, and an envelope with the extra signature still verifies under every
+existing verifier, the released 0.1.0 included. The full rules are in
+[`SPEC.md`](SPEC.md) §7.
+
+It needs the optional `pq` extra, which installs `sm-signing` from PyPI:
+
+```bash
+pip install 'sm-aae[pq]'
+```
+
+```python
+from sm_signing import SigAlg, generate_secret, load_signer
+from sm_aae import issue_envelope, verify_envelope, verify_envelope_detailed
+
+# An ML-DSA-65 key. The secret is a 32-byte seed; store it like any signing key.
+pq = load_signer(SigAlg.ML_DSA_65, generate_secret(SigAlg.ML_DSA_65))
+
+env = issue_envelope(
+    sk, agent_id="agent-1", verb="spend", resource="treasury", params={"amount": 100},
+    policy_id="rule:spend-limit", outcome="authorized",
+    prev_hash=None, issued_at="2026-12-05T10:00:00+00:00",
+    pq_signer=pq,
+)
+env["action"]["params"]["stellarminds.ai.hybrid_signatures"]
+# {"v": 1, "signatures": [{"alg": "ml-dsa-65", "kid": "sha256:…", "sig": "…", "pub": "z…"}]}
+
+res = verify_envelope_detailed(env)          # pq_policy="auto" is the default
+res.ok, res.classical_ok, res.pq_status      # True, True, "verified"
+res.pq_key_source                            # "inline": only the envelope vouches for the key
+
+verify_envelope(env, pq_policy="classical")  # ignore it: what a 0.1.0 verifier does
+
+# Require it. The verifier must already trust the signer's ML-DSA key: here, a
+# resolver over keys it holds. The key an envelope carries in "pub" is not enough.
+entry = env["action"]["params"]["stellarminds.ai.hybrid_signatures"]["signatures"][0]
+trusted = {entry["kid"]: pq.public_key_bytes()}
+res = verify_envelope_detailed(env, pq_policy="pq-required",
+                               pq_key_resolver=lambda alg, kid: trusted.get(kid))
+res.ok, res.pq_key_source                    # True, "resolver"
+
+verify_envelope(env, pq_policy="pq-required")   # False: the key is only in "pub"
+```
+
+The three policies:
+
+| `pq_policy` | What it requires |
+|---|---|
+| `"classical"` | The Ed25519 signature. The post-quantum signature is ignored. |
+| `"auto"` (default) | The Ed25519 signature. If a post-quantum signature is present and can be checked, it must verify: a wrong signature, a `kid` that does not match its key, a malformed container or an unknown algorithm rejects the envelope. If it cannot be checked (the `pq` extra is not installed, or the verifier has no key), the envelope is accepted on its Ed25519 signature and the result says `pq_status == "not-checked"`. |
+| `"pq-required"` | Both, and the post-quantum signature must verify under **a key the verifier trusts**: one returned by `pq_key_resolver`, or the one pinned for the signer in `pq_binding_store`. A missing signature, a missing key and a missing `pq` extra all reject. |
+
+`verify_envelope` returns the decision as a `bool`, as before.
+`verify_envelope_detailed` takes the same arguments and reports the two
+signatures separately: `classical_ok`, `pq_present`, `pq_status` (`"verified"`,
+`"failed"` or `"not-checked"`), `pq_reason`, `pq_key_source` (`"resolver"`,
+`"pinned"`, `"inline"` or `None`), `pq_pin_required`, and `pq_verified` (`True` /
+`False` / `None`). `ok=True` with `pq_status="not-checked"` means the envelope
+rests on its Ed25519 signature only. A post-quantum rejection has
+`stage == "pq_signature"`. `order_chain` takes the same `pq_*` arguments, except
+`pq_pin_new`, and applies them to every envelope of the chain.
+
+What to know before turning it on:
+
+- **Where it lives.** The signatures are one reserved member of `action.params`,
+  `stellarminds.ai.hybrid_signatures`. That is the only place the 0.1.0 verifier
+  tolerates an unknown member: it rejects a ninth field. The reserved member is
+  not an action parameter. Code that compares or interprets `params` must skip
+  it (`sm_aae.PQ_PARAMS_KEY` is the name).
+- **`auto` is a migration policy, not a defence.** Someone who can forge the
+  Ed25519 signature can remove the post-quantum signature and re-sign, or replace
+  it with one made by a key of their own. `auto` accepts both. `pq-required`
+  with a trusted key, or a pin, does not.
+- **Trusted keys.** `pq_key_resolver(alg, kid)` returns the raw ML-DSA public key
+  for a `kid` the verifier trusts, or `None`. It is asked for every signature
+  and wins over the envelope's own `pub`. `pq_binding_store` holds one pinned
+  ML-DSA key per signer, looked up under `sm_aae.pq_subject(env["pubkey"])` (the
+  `did:key` of the Ed25519 key, not `agent_id`). For a pinned signer, `auto` is
+  as strict as `pq-required`. Verification never writes a pin unless
+  `pq_pin_new=True`; `pq_trust_inline_pub=True` lets a key from `pub` alone
+  satisfy `pq-required` (trust on first use). Both are off by default.
+- **A binding is only as good as the record of it made before Ed25519 is
+  broken.** Pin or log the ML-DSA keys of your signers early.
+- **Size.** One ML-DSA-65 signature adds about 7.3 KB to an envelope, or about
+  4.6 KB with `include_pq_pub=False` (the verifier then needs the key from its
+  resolver or a pin). Carry hybrid envelopes in a message body, not in an HTTP
+  header.
+- **Not byte-reproducible.** ML-DSA signing is randomized, so issuing the same
+  hybrid envelope twice gives two different envelopes. Issue once; chain to what
+  was issued. Envelopes without `pq_signer` are byte-for-byte what 0.1.0
+  produced.
+
 ## Public API
 
 | Function | Purpose |
 |---|---|
-| `issue_envelope(signing_key, *, …)` | Build and sign a complete envelope. |
-| `verify_envelope(candidate) -> bool` | Structural + signature check; never raises. |
+| `issue_envelope(signing_key, *, …, pq_signer=None, include_pq_pub=True)` | Build and sign a complete envelope. |
+| `verify_envelope(candidate, *, pq_policy="auto", …) -> bool` | Structural + signature check; never raises. |
+| `verify_envelope_detailed(candidate, *, pq_policy="auto", …) -> VerifyResult` | The same check, reporting the Ed25519 and post-quantum outcomes separately. |
 | `envelope_hash(envelope) -> str` | SHA-256 of the signed envelope (what `prev_hash` points at). |
-| `canonical_bytes(envelope) -> bytes` | The exact bytes the signature covers. |
-| `order_chain(envelopes) -> list \| None` | The agent's unique causal chain, or `None`. |
+| `canonical_bytes(envelope) -> bytes` | The exact bytes the Ed25519 signature covers. |
+| `order_chain(envelopes, *, pq_policy="auto", …) -> list \| None` | The agent's unique causal chain, or `None`. |
+| `pq_signing_input(envelope) -> bytes` | The exact bytes an ML-DSA key signs for a hybrid envelope. |
+| `pq_subject(pubkey) -> str` | The name a signer's ML-DSA key is pinned under. |
+| `pq_available() -> bool` | Whether the `pq` extra is installed. |
 
 ## Where it fits
 
@@ -97,9 +203,14 @@ in time*. See [`SPEC.md`](SPEC.md) for the normative wire format,
 ## Development
 
 ```bash
-pip install -e ".[dev]"
+pip install -e ".[dev,pq]"
 ruff check . && ruff format --check . && mypy sm_aae && coverage run -m pytest && coverage report
 ```
+
+Without the `pq` extra the post-quantum tests are skipped and everything else
+runs. CI sets `SM_AAE_REQUIRE_PQ=1`, which turns a missing extra into a failure
+instead of a skip. Stored test vectors are in `vectors/` ([`SPEC.md`](SPEC.md)
+§5, §7.11).
 
 ## License
 
@@ -109,4 +220,4 @@ MIT. See [LICENSE](LICENSE).
 
 Built at [labs.stellarminds.ai](https://labs.stellarminds.ai).
 
-*First published: 2026-07-04 | Last modified: 2026-07-04*
+*First published: 2026-07-04 | Last modified: 2026-12-06*

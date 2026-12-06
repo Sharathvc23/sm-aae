@@ -57,6 +57,33 @@ dependency; a second implementation of the eight-field format and its
 canonicalization can verify sm-aae's envelopes, and vice versa. That mutual
 checkability is the point of a shared primitive.
 
+## Signatures that outlive their algorithm
+
+An envelope is evidence, and evidence is read late: an audit may check a
+decision years after it was signed. An Ed25519 signature made today is only as
+good as Ed25519 is on the day it is checked, and a large enough quantum computer
+would make it forgeable.
+
+So an envelope may carry a second signature, ML-DSA (FIPS 204), next to the
+Ed25519 one. It does not become a ninth field. It sits inside `action.params`,
+under one reserved name, which keeps two properties at once: the envelope is
+still the eight-field object every existing verifier accepts, and the Ed25519
+signature covers the post-quantum signature, so one cannot be removed or changed
+without breaking the other. The post-quantum signature in turn covers everything
+the Ed25519 signature covers, the Ed25519 public key included.
+
+The verifier decides what it requires: ignore the second signature, check it
+when it can, or refuse an envelope without one. A result always says which of
+the two signatures was actually verified; "not checked" is never reported as
+"verified".
+
+Two limits are stated rather than hidden. Checking a post-quantum signature only
+when it is present does not stop someone who can forge the Ed25519 signature:
+they can remove it and re-sign. Requiring it does, but only with an ML-DSA key
+the verifier already trusts, and that trust is only as good as the record of it
+made before Ed25519 was broken. See [`SPEC.md`](SPEC.md) §7 and
+[`THREATMODEL.md`](THREATMODEL.md).
+
 ## Where it sits
 
 Static agent facts say what an agent *is*. Receipts say what an agent *did*. The
