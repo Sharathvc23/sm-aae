@@ -232,11 +232,17 @@ def _both(expected: dict) -> dict:
     return {"auto": dict(expected), "pq-required": dict(expected)}
 
 
+def _untrusted_pass() -> dict:
+    """Accepted, with a post-quantum signature that verifies only under the
+    envelope's own ``pub``: reported as not trusted, never as verified."""
+    return _expect("verify_pass", "not-checked", "key-untrusted", "inline")
+
+
 def _inline_only() -> dict:
     """An envelope whose only key is its own ``pub``, judged by a verifier with
     no key of its own."""
     return {
-        "auto": _verified("inline"),
+        "auto": _untrusted_pass(),
         "pq-required": _pq_fail("key-untrusted", "not-checked", "inline"),
     }
 
@@ -349,7 +355,7 @@ def pq_01(force: bool) -> dict:
             "trust-inline-pub": _variant(
                 "The verifier opted in to counting a key that only the envelope's own "
                 "'pub' vouches for (trust on first use).",
-                _both(_verified("inline")),
+                _both(_untrusted_pass()),
                 pq_trust_inline_pub=True,
             ),
         },
@@ -685,7 +691,7 @@ def pq_11(force: bool) -> None:
         return {"envelope": ed_sign(envelope)}
 
     untrusted = {
-        "auto": _expect("verify_pass", "not-checked", "key-untrusted", "inline"),
+        "auto": _untrusted_pass(),
         "pq-required": _pq_fail("key-untrusted", "not-checked", "inline"),
     }
     emit(

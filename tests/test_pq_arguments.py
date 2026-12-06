@@ -128,7 +128,13 @@ def test_result_object() -> None:
     assert accepted.pq_pin_required is False and accepted.pq_detail == ""
     rejected = VerifyResult(False, "pq_signature", "why", pq_status="failed")
     assert not rejected and rejected.pq_verified is False
-    assert VerifyResult(True, "accepted", "", pq_status="verified").pq_verified is True
+    for source in ("resolver", "pinned"):
+        trusted = VerifyResult(True, "accepted", "", pq_status="verified", pq_key_source=source)
+        assert trusted.pq_verified is True
+    # A key nobody vouches for is never True, even if a status says "verified".
+    for source in ("inline", None):
+        untrusted = VerifyResult(True, "accepted", "", pq_status="verified", pq_key_source=source)
+        assert untrusted.pq_verified is None
     # Not-checked is None even on an accepted result: never True.
     assert VerifyResult(True, "accepted", "", pq_status="not-checked").pq_verified is None
     with pytest.raises(AttributeError):

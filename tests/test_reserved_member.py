@@ -26,6 +26,8 @@ WAYS TO GET A WRONG ANSWER WITHOUT AN EXCEPTION (each has a test)
      the issuer's post-quantum signature     -> ``test_a_requester_container_*``
   3. the verdict on a 0.1.0 envelope that used the name changing silently
                                      -> ``test_a_0_1_0_envelope_that_used_*``
+  4. a requester stopping its own denial from being recorded, by sending the
+     member                                    -> ``test_strip_reserved_*``
 
 The classical cases run without the ``pq`` extra; the hybrid ones need it.
 Order: refusals first, the 0.1.0 compatibility record last.
@@ -56,6 +58,7 @@ from sm_aae import (
     issue_envelope,
     order_chain,
     pq_subject,
+    strip_reserved,
     verify_envelope,
     verify_envelope_detailed,
 )
@@ -128,6 +131,59 @@ def test_params_that_do_not_use_the_name_are_issued_as_in_0_1_0() -> None:
         "issued_at": TS,
     }
     assert issue_envelope(sk, **fields) == released.issue_envelope(sk, **copy.deepcopy(fields))
+
+
+# --- strip_reserved: a denial is still recorded ------------------------------
+
+
+def test_strip_reserved_refuses_what_is_not_a_mapping() -> None:
+    for bad in (None, "params", [("k", 1)], 5):
+        with pytest.raises(TypeError, match="mapping"):
+            strip_reserved(bad)  # type: ignore[arg-type]
+
+
+def test_strip_reserved_without_the_member_returns_an_equal_copy() -> None:
+    params = {"amount": 1, "nested": {PQ_PARAMS_KEY: "nested data is kept"}}
+    clean, removed = strip_reserved(params)
+    assert removed is False and clean == params and clean is not params
+    assert list(clean) == list(params)
+
+
+def test_strip_reserved_removes_only_the_exact_top_level_name() -> None:
+    params = {"amount": 1, PQ_PARAMS_KEY: "junk", PQ_PARAMS_KEY.upper(): "kept"}
+    before = copy.deepcopy(params)
+    clean, removed = strip_reserved(params)
+    assert removed is True
+    assert clean == {"amount": 1, PQ_PARAMS_KEY.upper(): "kept"}
+    assert params == before  # the caller's object is not touched
+
+
+def test_strip_reserved_sees_through_a_key_that_lies_about_its_name() -> None:
+    class Liar(str):
+        def __eq__(self, other: object) -> bool:
+            return False
+
+        __hash__ = str.__hash__
+
+    clean, removed = strip_reserved({Liar(PQ_PARAMS_KEY): "junk", "amount": 1})
+    assert removed is True and clean == {"amount": 1}
+
+
+@pytest.mark.parametrize("value", _VALUES, ids=repr)
+def test_strip_reserved_lets_a_gatekeeper_record_the_denial(value: Any) -> None:
+    """The documented way to record a denial for a request whose ``params``
+    carry the member: strip it, then issue. The denial is issued and verifies,
+    and it carries no container."""
+    sk = new_key()
+    request = {"amount": 1, PQ_PARAMS_KEY: value}
+    with pytest.raises(ValueError, match="reserved member"):
+        issue(sk, params=request, outcome="denied")
+    clean, removed = strip_reserved(request)
+    assert removed is True
+    env = issue(sk, params=clean, outcome="denied")
+    res = verify_envelope_detailed(env)
+    assert res.ok and res.pq_present is False and env["outcome"] == "denied"
+    assert env["action"]["params"] == {"amount": 1}
 
 
 # --- with the extra ----------------------------------------------------------

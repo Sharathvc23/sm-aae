@@ -45,7 +45,7 @@ from __future__ import annotations
 import hashlib
 import inspect
 import json
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, cast
@@ -153,6 +153,46 @@ def pq_signing_input(envelope: Envelope) -> bytes:
     return _pq.signing_input(container, _canonical_for(envelope))
 
 
+def strip_reserved(params: Mapping[str, Any]) -> tuple[dict[str, Any], bool]:
+    """``params`` without the reserved member, and whether it was there.
+
+    :func:`issue_envelope` refuses ``params`` that contain the reserved member
+    ``"stellarminds.ai.hybrid_signatures"`` (:data:`sm_aae.PQ_PARAMS_KEY`). When
+    ``params`` comes from a requester, that refusal is something the requester
+    can trigger. A gatekeeper that must still record its decision, a denial in
+    particular, passes the requester's ``params`` through this function and
+    issues the envelope with the result::
+
+        clean, removed = strip_reserved(request_params)
+        env = issue_envelope(sk_hex, agent_id=agent, verb=verb, resource=resource,
+                             params=clean, policy_id="rule:7", outcome="denied",
+                             prev_hash=prev, issued_at=now)
+
+    ``removed`` says that the requester sent the member. What the gatekeeper does
+    with that (log it, or name it in its own ``params`` member) is its choice; the
+    envelope is issued either way, so a requester cannot stop its own refusal
+    from being recorded.
+
+    The result is a new plain ``dict`` with the same members in the same order,
+    minus every key equal to the reserved name; ``params`` is not modified, and
+    nested values are not copied. Only the top level is reserved: nested
+    occurrences of the name are ordinary data and are kept. Raises ``TypeError``
+    if ``params`` is not a mapping.
+    """
+    if not isinstance(params, Mapping):
+        raise TypeError(f"params must be a mapping, got {type(params).__name__}")
+    clean: dict[str, Any] = {}
+    removed = False
+    for key, value in params.items():
+        # ``str.__eq__``, not ``==``: a key whose own ``__eq__`` lies about its
+        # name must still be removed.
+        if isinstance(key, str) and str.__eq__(key, PQ_PARAMS_KEY) is True:
+            removed = True
+            continue
+        clean[key] = value
+    return clean, removed
+
+
 def issue_envelope(
     signing_key: str,
     *,
@@ -176,8 +216,9 @@ def issue_envelope(
     contains the reserved member ``"stellarminds.ai.hybrid_signatures"``
     (:data:`sm_aae.PQ_PARAMS_KEY`), with or without ``pq_signer``: that name holds
     only the container this function builds. ``params`` often describes what a
-    requester asked for: an issuer that copies a requester's ``params`` must
-    remove that member first, or refuse the request.
+    requester asked for: an issuer that copies a requester's ``params`` passes
+    them through :func:`sm_aae.strip_reserved` first, so that its decision, a
+    denial included, is still issued and recorded.
 
     ``pq_signer`` makes the envelope a **hybrid** envelope (``SPEC.md`` §7): an
     ML-DSA signer (or several) from the ``pq`` extra signs the envelope as well,
@@ -324,8 +365,18 @@ class VerifyResult:
 
     @property
     def pq_verified(self) -> bool | None:
-        """``True`` verified, ``False`` failed, ``None`` not checked."""
-        if self.pq_status == _pq.PQ_VERIFIED:
+        """``True`` verified under a key the verifier vouches for (``pq_key_source``
+        ``"resolver"`` or ``"pinned"``), ``False`` failed, ``None`` otherwise.
+
+        A signature that verifies only under the envelope's own ``pub`` is never
+        ``True``, under any policy and even with ``pq_trust_inline_pub``: it is
+        reported as ``pq_status="not-checked"`` / ``pq_reason="key-untrusted"``
+        with ``pq_key_source="inline"``, because whoever can forge the Ed25519
+        signature can produce one."""
+        if self.pq_status == _pq.PQ_VERIFIED and self.pq_key_source in (
+            _pq.PQ_KEY_RESOLVER,
+            _pq.PQ_KEY_PINNED,
+        ):
             return True
         if self.pq_status == _pq.PQ_FAILED:
             return False
@@ -397,11 +448,11 @@ def verify_envelope_detailed(
       that does not match the key, a malformed container or an unknown ``alg``
       rejects the envelope at stage ``pq_signature``. A container that cannot be
       checked leaves the envelope accepted on its Ed25519 signature, with
-      ``pq_status == "not-checked"``. Without a resolver, a key that comes from
-      the envelope's own ``pub`` counts here and is reported as
-      ``pq_key_source == "inline"``; with a resolver that holds no key for the
-      signer's ``kid`` it does not (``not-checked`` / ``key-untrusted``), unless
-      ``pq_trust_inline_pub``.
+      ``pq_status == "not-checked"``. A signature that verifies only under the
+      envelope's own ``pub`` does not reject the envelope either, and is
+      reported as ``not-checked`` / ``key-untrusted`` with
+      ``pq_key_source == "inline"``, with or without a resolver: it is never
+      reported as verified.
     * ``"pq-required"``: a container must be present, no entry may fail, and at
       least one entry must verify **under a key the verifier trusts**: one that
       ``pq_key_resolver`` returned, or the one pinned for the signer in

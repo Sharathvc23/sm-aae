@@ -96,7 +96,8 @@ envelope after them, gets no such protection and is held to the pin (rejected).
   signature when one is present and can be checked. Someone who can forge the
   Ed25519 signature can remove it and re-sign, or replace it with one made by a
   key of their own; `auto` accepts both, and reports the first as "no container"
-  and the second as verified under an `inline` key. `auto` exists so that hybrid
+  and the second as not checked (`key-untrusted`, key source `inline`), never as
+  verified. `auto` exists so that hybrid
   and plain envelopes can coexist while verifiers and signers migrate.
 - **A verifier that does not implement it.** The released 0.1.0 verifier, and
   this library under `pq_policy="classical"`, accept a hybrid envelope on its
@@ -111,9 +112,13 @@ envelope after them, gets no such protection and is held to the pin (rejected).
   refuses caller-supplied `params` that contain the reserved member, so the only
   container an issuer signs is one it built. 0.1.0 signed whatever `params` held,
   so in an envelope it issued, whoever supplied `params` may have placed the
-  container. Such a key is never trusted or pinned unless the verifier's resolver
-  vouches for it or the verifier opted in to trust on first use; do not enrol a
-  signer by trust on first use from such an envelope.
+  container. Such a key is never reported as verified, and is never trusted or
+  pinned unless the verifier's resolver vouches for it or the verifier opted in
+  to trust on first use. No envelope says which version issued it, so a verifier
+  cannot pick those envelopes out: trust on first use from envelopes
+  (`pq_trust_inline_pub=True` with no resolver) is **unsafe for any signer that
+  may have issued envelopes with 0.1.0 from caller-supplied `params`**. Enrol
+  such signers through the resolver or a verified key-binding object.
 - **`agent_id`.** A pin ties an ML-DSA key to an Ed25519 key. Neither is tied to
   an `agent_id` by this library; that boundary (above) is unchanged.
 

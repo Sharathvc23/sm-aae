@@ -34,11 +34,12 @@ verified.
 
 Where the ML-DSA key comes from decides what a verified signature is worth. The
 verifier's key resolver is always asked and its answer wins; otherwise the key is
-the entry's own ``pub``, or the key recorded in the signer's pin. ``pq-required``
-counts only a key the verifier trusts (resolver or pin): a signature that
-verifies under nothing but the envelope's own ``pub`` is ``not-checked`` /
-``key-untrusted`` there, because whoever can forge the Ed25519 signature can put
-a key of their own in ``pub``.
+the entry's own ``pub``, or the key recorded in the signer's pin. Only a key the
+verifier trusts (resolver or pin) makes a signature *verified*: one that verifies
+under nothing but the envelope's own ``pub`` is reported as ``not-checked`` /
+``key-untrusted`` under every policy, because whoever can forge the Ed25519
+signature can put a key of their own in ``pub``. ``pq-required`` rejects it;
+``auto`` accepts the envelope on its Ed25519 signature.
 
 A trusted key is trusted **for one signer**. The resolver is asked
 ``(issuer, alg, kid)``, where ``issuer`` is :func:`pq_subject` of the envelope's
@@ -324,14 +325,12 @@ def check(
     handed to the profile implementation as it is: a closure over ``subject`` is,
     so a key can only be found under the signer of this envelope.
 
-    ``trust_inline_pub`` lets a key that only the envelope's own ``pub`` vouches
-    for be trusted: it satisfies ``pq-required``, it counts under ``auto`` when a
-    resolver holds no key for the signer, and ``pin_new`` may pin it (trust on
-    first use). Without it, a resolver that returns nothing for this signer's
-    ``kid`` leaves an entry that verifies only under its own ``pub``
-    ``not-checked`` / ``key-untrusted``, under ``auto`` as under ``pq-required``;
-    and ``pin_new`` pins only a key the verifier vouches for (``resolver`` or
-    ``pinned``).
+    A signature that verifies only under the envelope's own ``pub`` is reported
+    as ``not-checked`` / ``key-untrusted`` (key source ``inline``) whatever the
+    policy, the resolver and ``trust_inline_pub``. ``trust_inline_pub`` changes
+    the decision, never that report: such a key then satisfies ``pq-required``,
+    and ``pin_new`` may pin it (trust on first use). Without it, ``pin_new`` pins
+    only a key the verifier vouches for (``resolver`` or ``pinned``).
 
     ``pin_new`` lets an accepted envelope whose every entry verified pin its key
     for a signer that has no pin yet; verification never writes to the store
@@ -408,10 +407,14 @@ def check(
         key_source=None if result.key_source is None else str(result.key_source),
         pin_required=bool(result.pin_required),
     )
-    if not trust_inline_pub:
-        checked = _distrust_inline(
-            checked, result.entries, resolver=resolver, stage=stage, subject=subject
-        )
+    checked = _distrust_inline(
+        checked,
+        result.entries,
+        resolver=resolver,
+        stage=stage,
+        subject=subject,
+        trust_inline_pub=trust_inline_pub,
+    )
     if stage is None:
         return checked
     if not checked.accepted:
@@ -527,20 +530,25 @@ def _distrust_inline(
     resolver: PQKeyResolver | None,
     stage: DeferredPins | None,
     subject: str,
+    trust_inline_pub: bool,
 ) -> PQCheck:
-    """The rule for a key only the envelope carries, when the verifier has not
-    opted in to trusting such a key (``trust_inline_pub=False``).
+    """The rule for a key only the envelope carries (key source ``inline``).
 
-    1. With a resolver, an entry that verified only under its own ``pub`` is not
-       trusted: the resolver was asked and holds no key for this signer's
-       ``kid``. Under ``auto`` the result becomes ``not-checked`` /
-       ``key-untrusted`` unless another entry verified under a trusted key.
-       (Under ``pq-required``, and for a pinned signer, the profile
-       implementation already reports such an entry as ``key-untrusted``.)
-    2. A pin staged on the strength of such an entry is withdrawn: a pin is
-       written only when every entry verified under a key the verifier vouches
-       for. Otherwise whoever holds the Ed25519 key could pin an ML-DSA key of
-       their own and lock the real signer out.
+    1. Such a key is never *reported* as verified, under any policy, with or
+       without a resolver and with or without ``trust_inline_pub``: whoever can
+       forge the Ed25519 signature can put an ML-DSA key of their own in ``pub``
+       and sign with it. Unless another entry verified under a key the verifier
+       vouches for (resolver or pin), the result is ``not-checked`` /
+       ``key-untrusted`` with key source ``inline``, and ``pq_verified`` is
+       ``None``.
+    2. The decision is unchanged by the report. Without ``trust_inline_pub``,
+       ``auto`` accepts on the Ed25519 signature (unless the signer is pinned)
+       and ``pq-required`` rejects, as the profile implementation already
+       decides. With it (trust on first use), the envelope is accepted as before.
+    3. Without ``trust_inline_pub``, a pin staged on the strength of such an
+       entry is withdrawn: a pin is written only when every entry verified under
+       a key the verifier vouches for. Otherwise whoever holds the Ed25519 key
+       could pin an ML-DSA key of their own and lock the real signer out.
     """
     inline_only = [
         e
@@ -551,7 +559,7 @@ def _distrust_inline(
     ]
     if not inline_only:
         return checked
-    if resolver is not None and checked.accepted and checked.status == PQ_VERIFIED:
+    if checked.status == PQ_VERIFIED:
         trusted = [
             e
             for e in entries
@@ -563,22 +571,18 @@ def _distrust_inline(
             checked = replace(
                 checked,
                 key_source=str(trusted[0].key_source),
-                detail=f"accepted under 'auto': {trusted[0].detail}",
+                detail=f"accepted: {trusted[0].detail}",
             )
         else:
             checked = replace(
                 checked,
-                accepted=not checked.pin_required,
+                accepted=checked.accepted and (trust_inline_pub or not checked.pin_required),
                 status=PQ_NOT_CHECKED,
                 reason="key-untrusted",
-                detail=(
-                    "accepted under 'auto': the ML-DSA signature verifies only under the "
-                    "envelope's own 'pub', and the key resolver holds no key for this "
-                    "signer and kid, so the post-quantum signature is not trusted"
-                ),
+                detail=_inline_detail(resolver is not None, trust_inline_pub),
                 key_source=PQ_KEY_INLINE,
             )
-    if stage is not None and stage.unstage(subject):
+    if not trust_inline_pub and stage is not None and stage.unstage(subject):
         checked = replace(
             checked,
             detail=(
@@ -587,3 +591,23 @@ def _distrust_inline(
             ),
         )
     return checked
+
+
+def _inline_detail(has_resolver: bool, trust_inline_pub: bool) -> str:
+    """One sentence for an envelope whose ML-DSA signature verifies only under
+    its own ``pub``."""
+    nobody = (
+        "the key resolver holds no key for this signer and kid"
+        if has_resolver
+        else "no key resolver or pin vouches for that key"
+    )
+    head = "the ML-DSA signature verifies only under the envelope's own 'pub', and " + nobody
+    if trust_inline_pub:
+        return (
+            f"accepted by trust on first use (pq_trust_inline_pub=True): {head}; the "
+            "post-quantum signature is reported as not trusted"
+        )
+    return (
+        f"{head}, so the post-quantum signature is not trusted; the envelope rests on "
+        "its Ed25519 signature only"
+    )

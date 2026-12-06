@@ -155,9 +155,15 @@ def test_attacker_supplied_pub_without_a_resolver(sk: str, attacker: Signer) -> 
     assert res.pq_key_source == "inline"
     assert verify_envelope(forged, pq_policy="pq-required") is False
     assert order_chain([forged], pq_policy="pq-required") is None
-    # `auto` accepts it, and says that nobody but the envelope vouches for the key.
+    # `auto` accepts it on Ed25519, and says that nobody but the envelope vouches
+    # for the key: not trusted, never verified.
     auto = verify_envelope_detailed(forged)
-    assert auto.ok and (auto.pq_status, auto.pq_key_source) == ("verified", "inline")
+    assert auto.ok and (auto.pq_status, auto.pq_reason, auto.pq_key_source) == (
+        "not-checked",
+        "key-untrusted",
+        "inline",
+    )
+    assert auto.pq_verified is None
 
 
 def test_attacker_supplied_pub_with_a_resolver(sk: str, pq: Signer, attacker: Signer) -> None:
@@ -181,7 +187,13 @@ def test_attacker_supplied_pub_with_a_resolver(sk: str, pq: Signer, attacker: Si
     tofu = verify_envelope_detailed(
         forged, pq_key_resolver=resolver_for(pq, signed_by=sk), pq_trust_inline_pub=True
     )
-    assert tofu.ok and (tofu.pq_status, tofu.pq_key_source) == ("verified", "inline")
+    # Accepted, and still reported as a key nobody vouches for.
+    assert tofu.ok and (tofu.pq_status, tofu.pq_reason, tofu.pq_key_source) == (
+        "not-checked",
+        "key-untrusted",
+        "inline",
+    )
+    assert tofu.pq_verified is None
     # Naming the genuine `kid` next to the forger's key does not help either.
     relabelled = forge(forged, sk, lambda env: entry(env).__setitem__("kid", kid_of(pq)))
     for policy in NON_CLASSICAL_POLICIES:
@@ -205,8 +217,13 @@ def test_trusting_inline_keys_is_an_explicit_opt_in(sk: str, attacker: Signer) -
     assert not verify_envelope(forged, pq_policy="pq-required")
     res = verify_envelope_detailed(forged, pq_policy="pq-required", pq_trust_inline_pub=True)
     # Accepted, because the caller asked for trust on first use; and still
-    # reported as a key only the envelope vouches for.
-    assert res.ok and res.pq_status == "verified" and res.pq_key_source == "inline"
+    # reported as a key only the envelope vouches for, never as verified.
+    assert res.ok and (res.pq_status, res.pq_reason, res.pq_key_source) == (
+        "not-checked",
+        "key-untrusted",
+        "inline",
+    )
+    assert res.pq_verified is None and "trust on first use" in res.pq_detail
     # The opt-in does not turn a wrong signature into a right one.
     broken = forge(forged, sk, lambda env: env.__setitem__("outcome", "denied"))
     _rejected(
@@ -377,7 +394,7 @@ def test_no_function_pins_unless_asked(sk: str, pq: Signer) -> None:
     assert set(spy.gets) == {subject}  # read under the did:key of `pubkey`, never written
     # Asked to pin, with only the envelope's own pub vouching for the key: no pin.
     res = verify_envelope_detailed(env, pq_binding_store=store, pq_pin_new=True)
-    assert res.ok and res.pq_status == "verified" and "no pin was written" in res.pq_detail
+    assert res.ok and res.pq_status == "not-checked" and "no pin was written" in res.pq_detail
     assert spy.pins == []
     # Asked to pin a key the resolver vouches for: it pins, once.
     trusted = resolver_for(pq, signed_by=sk)
@@ -451,7 +468,7 @@ def test_an_inline_only_key_is_never_pinned_without_explicit_trust(
     # 1. Forged envelope + `auto` + pq_pin_new: accepted on Ed25519, no pin. With
     #    a resolver that does not know the attacker's key it is not even trusted.
     res = verify_envelope_detailed(forged, pq_binding_store=store, pq_pin_new=True)
-    assert res.ok and (res.pq_status, res.pq_key_source) == ("verified", "inline")
+    assert res.ok and (res.pq_status, res.pq_key_source) == ("not-checked", "inline")
     assert "no pin was written" in res.pq_detail
     res = verify_envelope_detailed(
         forged,
@@ -690,7 +707,8 @@ def test_oversized_and_overfull_containers_are_malformed(sk: str, pq: Signer) ->
     # At the limits, not over them: eight entries are a container.
     eight = issue(sk, [pq_signer("ml-dsa-44") for _ in range(8)])
     assert len(container(eight)["signatures"]) == 8
-    assert verify_envelope_detailed(eight).pq_status == "verified"
+    assert verify_envelope_detailed(eight, pq_trust_inline_pub=True).ok
+    assert verify_envelope_detailed(eight).pq_reason == "key-untrusted"  # checked, not malformed
     with pytest.raises(Exception, match="at most 8"):
         issue(sk, [pq_signer("ml-dsa-44") for _ in range(9)])
 
@@ -793,7 +811,7 @@ def test_an_implementation_without_the_trust_rules_counts_as_missing(
     import sm_signing
 
     env = issue(new_key(), pq_signer())
-    assert verify_envelope_detailed(env).pq_status == "verified"
+    assert verify_envelope_detailed(env).pq_reason == "key-untrusted"  # checked
     monkeypatch.delattr(sm_signing, "KeySource")
     assert pq_available() is False
     res = verify_envelope_detailed(env)

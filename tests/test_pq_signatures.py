@@ -557,8 +557,10 @@ def test_hybrid_round_trip_under_every_policy(
     assert classical.ok and classical.pq_present is True
     assert (classical.pq_status, classical.pq_reason) == ("not-checked", "policy-classical")
     auto = verify_envelope_detailed(hybrid)
-    assert auto.ok and (auto.pq_status, auto.pq_reason) == ("verified", "verified")
-    assert auto.pq_verified is True and auto.pq_key_source == "inline"
+    # Nobody but the envelope vouches for the key: accepted on Ed25519, and the
+    # post-quantum signature is reported as not trusted, never as verified.
+    assert auto.ok and (auto.pq_status, auto.pq_reason) == ("not-checked", "key-untrusted")
+    assert auto.pq_verified is None and auto.pq_key_source == "inline"
     for policy in NON_CLASSICAL_POLICIES:
         res = verify_envelope_detailed(
             hybrid, pq_policy=policy, pq_key_resolver=resolver_for(pq, signed_by=sk)

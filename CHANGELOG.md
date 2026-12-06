@@ -67,7 +67,18 @@ member in `params`, and `order_chain` requires a chain to be signed by one key
   `ok`, `stage` (`structure`, `signature`, `pq_signature`, `accepted`),
   `classical_ok`, `pq_present`, `pq_status` (`verified` / `failed` /
   `not-checked`), `pq_reason`, `pq_detail`, `pq_key_source` (`resolver` /
-  `pinned` / `inline`), `pq_pin_required` and `pq_verified`.
+  `pinned` / `inline`), `pq_pin_required` and `pq_verified`. A signature that
+  verifies only under the envelope's own `pub` is never reported as verified:
+  under every policy, with or without a resolver, and with
+  `pq_trust_inline_pub=True` too, it is `not-checked` / `key-untrusted` with key
+  source `inline`, and `pq_verified` is `None`. `pq_verified` is `True` only for
+  a key from the resolver or a pin. The accept/reject decision is not affected.
+  Two stored vectors state this (`pq-01` base and `trust-inline-pub`, `pq-11`
+  base); their envelopes are unchanged.
+- **`strip_reserved(params) -> (clean, removed)`**: `params` without the reserved
+  member, and whether it was there. An issuer that passes a requester's `params`
+  issues its decision, a denial included, with `clean`, so a requester cannot stop
+  its own denial from being recorded by sending the member.
 - `pq_signing_input(envelope)`, `pq_subject(pubkey)` (the `did:key` a signer's
   key is pinned under), `pq_available()`, `PQUnavailableError`, and the
   constants `PQ_PARAMS_KEY`, `PQ_PROFILE`, `PQ_POLICIES`, `PQ_STATUSES`,
@@ -96,16 +107,21 @@ member in `params`, and `order_chain` requires a chain to be signed by one key
   `stellarminds.ai.hybrid_signatures`, with or without `pq_signer`
   (`ValueError`). 0.1.0 signed whatever `params` held. The only value an
   envelope carries under that name is now a container the issuer built itself.
-  An issuer that passes a requester's `params` must remove the member or refuse
-  the request.
+  **This is a new exception for existing callers**: code that passed a
+  requester's `params` straight through, which 0.1.0 always issued, now gets a
+  `ValueError` when the requester sends the member. Pass such `params` through
+  `strip_reserved` and issue with the result, so the decision is still recorded.
 - Under the default policy `auto`, an envelope whose `params` has the reserved
   member is judged by §7: a value there that is not a valid container rejects
   the envelope, where 0.1.0 accepted any value. This is the one envelope that
   verified under 0.1.0 and does not under the default policy now.
   `pq_policy="classical"` gives the 0.1.0 verdict for every envelope. An
   envelope issued by 0.1.0 may carry a container its issuer did not make
-  (`SPEC.md` §7.4): trust on first use (`pq_trust_inline_pub`) is not a safe way
-  to enrol a signer from such an envelope.
+  (`SPEC.md` §7.4), and no envelope says which version issued it. Trust on first
+  use from envelopes (`pq_trust_inline_pub=True` with no resolver) is therefore
+  unsafe for any signer that may have issued envelopes with 0.1.0 from
+  caller-supplied `params`: enrol such signers through the resolver or a
+  verified key-binding object.
 
 ### Fixed
 

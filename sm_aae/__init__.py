@@ -43,6 +43,7 @@ from sm_aae.envelope import (
     issue_envelope,
     order_chain,
     pq_signing_input,
+    strip_reserved,
     verify_envelope,
     verify_envelope_detailed,
 )
@@ -87,6 +88,7 @@ __all__ = [
     "pq_available",
     "pq_signing_input",
     "pq_subject",
+    "strip_reserved",
     "verify_envelope",
     "verify_envelope_detailed",
 ]

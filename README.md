@@ -107,8 +107,9 @@ env["action"]["params"]["stellarminds.ai.hybrid_signatures"]
 # {"v": 1, "signatures": [{"alg": "ml-dsa-65", "kid": "sha256:…", "sig": "…", "pub": "z…"}]}
 
 res = verify_envelope_detailed(env)          # pq_policy="auto" is the default
-res.ok, res.classical_ok, res.pq_status      # True, True, "verified"
-res.pq_key_source                            # "inline": only the envelope vouches for the key
+res.ok, res.classical_ok, res.pq_status      # True, True, "not-checked"
+res.pq_reason, res.pq_key_source             # "key-untrusted", "inline": only the envelope
+res.pq_verified                              # None       vouches for the key, so it is not trusted
 
 verify_envelope(env, pq_policy="classical")  # ignore it: what a 0.1.0 verifier does
 
@@ -120,7 +121,7 @@ from sm_aae import pq_subject
 trusted = {pq_subject(env["pubkey"]): pq.public_key_bytes()}
 res = verify_envelope_detailed(env, pq_policy="pq-required",
                                pq_key_resolver=lambda issuer, alg, kid: trusted.get(issuer))
-res.ok, res.pq_key_source                    # True, "resolver"
+res.ok, res.pq_status, res.pq_key_source     # True, "verified", "resolver"
 
 verify_envelope(env, pq_policy="pq-required")   # False: the key is only in "pub"
 ```
@@ -130,7 +131,7 @@ The three policies:
 | `pq_policy` | What it requires |
 |---|---|
 | `"classical"` | The Ed25519 signature. The post-quantum signature is ignored. |
-| `"auto"` (default) | The Ed25519 signature. If a post-quantum signature is present and can be checked, it must verify: a wrong signature, a `kid` that does not match its key, a malformed container or an unknown algorithm rejects the envelope. If it cannot be checked (the `pq` extra is not installed, or the verifier has no key), the envelope is accepted on its Ed25519 signature and the result says `pq_status == "not-checked"`. |
+| `"auto"` (default) | The Ed25519 signature. If a post-quantum signature is present and can be checked, it must verify: a wrong signature, a `kid` that does not match its key, a malformed container or an unknown algorithm rejects the envelope. If it cannot be checked (the `pq` extra is not installed, or the verifier has no key), the envelope is accepted on its Ed25519 signature and the result says `pq_status == "not-checked"`. A signature that verifies only under the envelope's own `pub` is accepted the same way and reported as `"not-checked"` / `"key-untrusted"`, never as verified. |
 | `"pq-required"` | Both, and the post-quantum signature must verify under **a key the verifier trusts**: one returned by `pq_key_resolver`, or the one pinned for the signer in `pq_binding_store`. A missing signature, a missing key and a missing `pq` extra all reject. |
 
 `verify_envelope` returns the decision as a `bool`, as before.
@@ -139,7 +140,12 @@ signatures separately: `classical_ok`, `pq_present`, `pq_status` (`"verified"`,
 `"failed"` or `"not-checked"`), `pq_reason`, `pq_key_source` (`"resolver"`,
 `"pinned"`, `"inline"` or `None`), `pq_pin_required`, and `pq_verified` (`True` /
 `False` / `None`). `ok=True` with `pq_status="not-checked"` means the envelope
-rests on its Ed25519 signature only. A post-quantum rejection has
+rests on its Ed25519 signature only. **A key that only the envelope carries is
+never reported as verified**, under any policy, with or without a resolver, and
+with `pq_trust_inline_pub=True` too: it is `pq_status="not-checked"`,
+`pq_reason="key-untrusted"`, `pq_key_source="inline"`, and `pq_verified` is
+`None`. `pq_status == "verified"` and `pq_verified is True` always mean a key the
+verifier holds (resolver) or pinned. A post-quantum rejection has
 `stage == "pq_signature"`. `order_chain` takes the same `pq_*` arguments and
 applies them to every envelope of the chain, with one rule for pins: a pin
 applies from the signer's first hybrid envelope onward, so a signer's plain
@@ -156,8 +162,19 @@ What to know before turning it on:
   tolerates an unknown member: it rejects a ninth field. The reserved member is
   not an action parameter. Code that compares or interprets `params` must skip
   it (`sm_aae.PQ_PARAMS_KEY` is the name). `issue_envelope` refuses `params`
-  that already contain it, with or without `pq_signer`: if your `params` come
-  from a requester, remove that member or refuse the request. An envelope 0.1.0
+  that already contain it, with or without `pq_signer` (`ValueError`, which 0.1.0
+  did not raise). If your `params` come from a requester, pass them through
+  `strip_reserved` and issue your decision with the result, so a requester that
+  sends the member cannot stop its own denial from being recorded:
+
+  ```python
+  clean, removed = strip_reserved(request_params)   # removed: the requester sent it
+  env = issue_envelope(sk, agent_id=agent, verb=verb, resource=resource,
+                       params=clean, policy_id="rule:7", outcome="denied",
+                       prev_hash=prev, issued_at=now)
+  ```
+
+  An envelope 0.1.0
   issued with that member in `params` is judged as a hybrid envelope; under
   `pq_policy="classical"` it verifies as before.
 - **`auto` is a migration policy, not a defence.** Someone who can forge the
@@ -179,6 +196,13 @@ What to know before turning it on:
   `pq_pin_new=True`, and then only for a key the resolver or an existing pin
   vouches for; `pq_trust_inline_pub=True` lets a key from `pub` alone satisfy
   `pq-required` and be pinned (trust on first use). Both are off by default.
+- **Do not enrol signers by trust on first use if they may have issued envelopes
+  with 0.1.0.** 0.1.0 signed whatever `params` held, so in an envelope it issued
+  from a requester's `params`, the requester may have placed a container signed
+  with its own ML-DSA key. No envelope says which version issued it. With
+  `pq_trust_inline_pub=True` and no resolver, enrolling such a signer from its
+  envelopes can pin the requester's key. Enrol through `pq_key_resolver` or a
+  verified key-binding object instead.
 - **A binding is only as good as the record of it made before Ed25519 is
   broken.** Pin or log the ML-DSA keys of your signers early.
 - **Size.** One ML-DSA-65 signature adds about 7.3 KB to an envelope, or about
@@ -197,6 +221,7 @@ What to know before turning it on:
 | `issue_envelope(signing_key, *, …, pq_signer=None, include_pq_pub=True)` | Build and sign a complete envelope. |
 | `verify_envelope(candidate, *, pq_policy="auto", …) -> bool` | Structural + signature check; never raises. |
 | `verify_envelope_detailed(candidate, *, pq_policy="auto", …) -> VerifyResult` | The same check, reporting the Ed25519 and post-quantum outcomes separately. |
+| `strip_reserved(params) -> (dict, bool)` | `params` without the reserved member, and whether it was there; issue a requester's decision with the result. |
 | `envelope_hash(envelope) -> str` | SHA-256 of the signed envelope (what `prev_hash` points at). |
 | `canonical_bytes(envelope) -> bytes` | The exact bytes the Ed25519 signature covers. |
 | `order_chain(envelopes, *, pq_policy="auto", …) -> list \| None` | The agent's unique causal chain, or `None`. |

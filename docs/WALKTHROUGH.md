@@ -106,8 +106,10 @@ hybrid = issue_envelope(
 assert len(hybrid) == 8 and verify_envelope(hybrid)
 
 result = verify_envelope_detailed(hybrid)
-assert result.ok and result.pq_status == "verified"
-assert result.pq_key_source == "inline"    # only the envelope vouches for the key
+# Accepted on Ed25519. The key is only in the envelope, so the post-quantum
+# signature is reported as not trusted, never as verified.
+assert result.ok and (result.pq_status, result.pq_reason) == ("not-checked", "key-untrusted")
+assert result.pq_key_source == "inline" and result.pq_verified is None
 
 # To require the signature, the verifier needs a key it already trusts for this
 # signer (the did:key of the envelope's Ed25519 pubkey):

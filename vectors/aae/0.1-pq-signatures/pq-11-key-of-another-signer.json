@@ -7,8 +7,8 @@
   "expected_pq": {
     "auto": {
       "outcome": "verify_pass",
-      "pq_status": "verified",
-      "pq_reason": "verified",
+      "pq_status": "not-checked",
+      "pq_reason": "key-untrusted",
       "pq_key_source": "inline"
     },
     "pq-required": {

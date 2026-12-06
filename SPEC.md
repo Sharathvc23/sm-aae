@@ -73,7 +73,10 @@ caller-supplied `params` that contain it, whether or not the issuer is adding
 post-quantum signatures: the only value it may sign under that name is a
 container it built itself (§7.3). `params` often describes what a requester
 asked for, so an issuer that copies a requester's `params` removes that member
-first or refuses the request.
+first and then issues its decision as usual. A requester that sends the member
+MUST NOT be able to stop its own denial from being recorded: removing the member
+and issuing the denial is the expected outcome, not refusing to issue anything
+(the reference library provides `strip_reserved`, §7.12).
 
 ### 3.1 Canonicalization
 
@@ -312,16 +315,18 @@ the Ed25519 signature does not already say.
 
 The outcome for the envelope is one of three states:
 
-- **verified**: no entry failed, and at least one entry verified under a key the
-  policy counts;
+- **verified**: no entry failed, and at least one entry verified under a
+  **trusted key** (source `resolver` or `pinned`);
 - **failed**: the container is malformed (§7.2) or outside the limits of §7.8,
   an entry names an unknown `alg`, a key does not match its `kid`, `pub`
   contradicts the resolver, the resolver itself failed (§7.8), a signature does
   not verify, or the verified key is not the one pinned for the signer;
-- **not checked**: none of the above failed, and no entry counts as verified:
-  the key or the ML-DSA implementation was not available, or the signature
-  verified only under an in-envelope key and the policy requires a trusted key
-  (reason `key-untrusted`).
+- **not checked**: none of the above failed, and no entry verified under a
+  trusted key: the key or the ML-DSA implementation was not available, or the
+  signature verified only under an in-envelope key (reason `key-untrusted`, key
+  source `inline`). The latter holds under every policy, with or without a
+  resolver, and with or without the opt-in below: a signature that verified only
+  under an in-envelope key is never reported as *verified*.
 
 A verifier that implements this section MUST make the checks that need no
 cryptography (the shape and the limits of the container, `alg`, `kid` against
@@ -335,7 +340,7 @@ default.
 | Policy | Rule |
 |---|---|
 | `classical` | The container is ignored. This is verification without the extension. The key resolver and the binding store are not consulted. |
-| `auto` (default) | If a container is present and can be checked, it MUST verify: a *failed* outcome rejects the envelope. If the outcome is *not checked*, or there is no container, the envelope is accepted on its Ed25519 signature, and the verifier MUST report that the post-quantum signature was not verified. A signature that verifies under the envelope's own `pub` counts as *verified* here, and its key source is reported as `inline`. For a signer that has a pin, `auto` applies the rule of `pq-required` (§7.7). |
+| `auto` (default) | If a container is present and can be checked, it MUST verify: a *failed* outcome rejects the envelope. If the outcome is *not checked*, or there is no container, the envelope is accepted on its Ed25519 signature, and the verifier MUST report that the post-quantum signature was not verified. A signature that verifies only under the envelope's own `pub` does not reject the envelope here, and it is reported as *not checked*, reason `key-untrusted`, key source `inline`: it is not trusted, whether or not the verifier has a resolver. For a signer that has a pin, `auto` applies the rule of `pq-required` (§7.7). |
 | `pq-required` | The outcome MUST be *verified*, and under a **trusted key**: one the verifier's resolver returned, or the one pinned for the signer. A missing container, a missing key and a missing ML-DSA implementation all reject the envelope. Fail closed. |
 
 **The trusted-key rule of `pq-required`.** A signature that verifies only under
@@ -354,8 +359,9 @@ alone. Only a key the verifier got from somewhere else tells the two apart.
   `pq-required`. That is trust on first use: it establishes that the holder of
   *some* ML-DSA key signed the envelope, not that the key is the signer's, and it
   adds nothing against an attacker who can forge the Ed25519 signature. The
-  opt-in MUST be off by default, and the key source MUST still be reported as
-  `inline`.
+  opt-in MUST be off by default. It changes the decision, never the report: the
+  outcome MUST still be reported as *not checked*, reason `key-untrusted`, key
+  source `inline`, and never as *verified*.
 
 `auto` is the migration policy. For a signer without a pin it never rejects an
 envelope that is valid without the extension and does not use the reserved
@@ -414,11 +420,11 @@ decision:
 
 | Reason | Outcome | Meaning |
 |---|---|---|
-| `verified` | verified | A post-quantum signature verified. |
+| `verified` | verified | A post-quantum signature verified under a trusted key (§7.4). |
 | `policy-classical` | not-checked | Policy `classical`: the container was ignored. |
 | `no-container` | not-checked | The envelope carries no container. |
 | `key-unavailable` | not-checked | No key: the resolver had none, the entry has no `pub`, and no pin recorded one. |
-| `key-untrusted` | not-checked | The signature verifies, but only under the envelope's own `pub`, and the policy requires a trusted key (§7.4). |
+| `key-untrusted` | not-checked | The signature verifies, but only under the envelope's own `pub`, which neither the resolver nor a pin vouches for (§7.4). Under every policy, and with the opt-in of §7.4 as well. |
 | `backend-unavailable` | not-checked | No ML-DSA implementation is available. |
 | `malformed-container` | failed | The container is not a well-formed version 1 container, or is outside the limits of §7.8. |
 | `unknown-alg` | failed | An entry names an algorithm outside §7.2. |
@@ -431,9 +437,11 @@ decision:
 | `canonicalizer-error` | failed | The canonical bytes of the envelope could not be produced for the post-quantum check (§7.8). |
 
 `not-checked` MUST NOT be reported, stored or displayed as `verified`. An
-envelope accepted with `not-checked` rests on its Ed25519 signature only. An
-envelope accepted as `verified` with key source `inline` rests on its Ed25519
-signature too, as far as the identity of the signer goes.
+envelope accepted with `not-checked` rests on its Ed25519 signature only. That
+includes an envelope whose post-quantum signature verified only under an
+in-envelope key (key source `inline`): whoever can forge the Ed25519 signature
+can produce one, so it is reported as `not-checked` / `key-untrusted`, never as
+`verified`, under any policy.
 
 A rejection caused by the container is reported at its own stage,
 `pq_signature`, distinct from the `signature` stage of the Ed25519 check.
@@ -561,8 +569,12 @@ for a signer the verifier has no record of takes the first key it is shown,
 which is why pinning is an explicit act and not a side effect of verification.
 Trust on first use from an envelope whose issuer did not refuse the reserved
 member (§7.4, "Who can place a container") can pin a key chosen by whoever
-supplied that envelope's `params`; enrol such a signer from its key-binding
-object, its resolver entry or a hybrid envelope issued under v0.2 instead.
+supplied that envelope's `params`. Nothing in an envelope says which version
+issued it, so a verifier cannot pick those envelopes out. Trust on first use
+from envelopes (the opt-in of §7.4 with no resolver) is therefore **unsafe for
+any signer that may have issued envelopes with v0.1 from caller-supplied
+`params`**. Enrol such a signer through the resolver or a verified key-binding
+object, never from its envelopes.
 
 ### 7.8 Limits and hostile input
 
@@ -638,7 +650,8 @@ whole header section to 8 KiB or less.
 the Ed25519 signature has two moves. They can remove the container and re-sign:
 the result is an ordinary envelope, accepted with "no container". Or they can
 replace the container with one made by an ML-DSA key of their own: the result is
-accepted as *verified*, with key source `inline`. `auto` therefore does not
+accepted, with the post-quantum signature reported as *not checked*
+(`key-untrusted`, key source `inline`), never as *verified*. `auto` therefore does not
 protect against an Ed25519 forger. It detects a post-quantum signature that is
 present and wrong, and it lets hybrid and plain envelopes coexist during
 migration. Two things do protect against that attacker:
@@ -711,9 +724,10 @@ A configuration is made of three things, each absent unless stated:
 `pq_trust_inline_pub` (`true`: the opt-in of §7.4). The base configuration of a
 vector is its top-level `pq_public_keys` if it has that member, and nothing
 else. A vector that carries its key in `pub` and has no `pq_public_keys` is
-therefore verified by a verifier with no key of its own: under `pq-required`
-such a verifier MUST reject it, with `pq_status` `not-checked`, `pq_reason`
-`key-untrusted` and `pq_key_source` `inline`.
+therefore verified by a verifier with no key of its own: such a verifier MUST
+report `pq_status` `not-checked`, `pq_reason` `key-untrusted` and
+`pq_key_source` `inline`, accepting it under `auto` and rejecting it under
+`pq-required`.
 
 Every verifier, with or without this section, MUST reach `expected_outcome` on
 every vector under the policy `classical`. This is the compatibility statement
@@ -744,8 +758,14 @@ In the reference library the extension needs the optional `pq` dependency
     `pq_trust_inline_pub=True` is also set.
 - The report carries `ok`, `stage`, `detail`, `classical_ok`, `pq_present`,
   `pq_status`, `pq_reason`, `pq_detail`, `pq_key_source` (`"resolver"`,
-  `"pinned"`, `"inline"` or `None`), `pq_pin_required` and `pq_verified`. A
+  `"pinned"`, `"inline"` or `None`), `pq_pin_required` and `pq_verified`.
+  `pq_verified` is `True` only for `pq_status == "verified"` with key source
+  `"resolver"` or `"pinned"`, `False` for `"failed"`, and `None` otherwise. A
   post-quantum rejection has `stage == "pq_signature"`.
+- `strip_reserved(params)` returns `(clean, removed)`: a copy of `params`
+  without the reserved member of §3, and whether it was there. An issuer that
+  copies a requester's `params` issues its decision, a denial included, with
+  `clean`.
 - `pq_signing_input(envelope)` returns the signing input of §7.3.
 
 Without the `pq` dependency the library behaves as §7.5 describes, and issuing a
