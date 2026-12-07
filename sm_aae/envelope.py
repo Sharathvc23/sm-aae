@@ -45,6 +45,7 @@ from __future__ import annotations
 import hashlib
 import inspect
 import json
+import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -74,6 +75,79 @@ _FIELDS = frozenset(
 )
 _ACTION_FIELDS = frozenset({"verb", "resource", "params"})
 
+#: RFC 3339 §5.6 ``date-time``: full date, ``T``, full time with an optional
+#: fraction, then ``Z`` or a numeric offset. ``T`` and ``Z`` may be lower case
+#: (RFC 3339 §5.6, note). ASCII digits only.
+_RFC3339 = re.compile(
+    r"[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:[Zz]|[+-][0-9]{2}:[0-9]{2})"
+)
+
+_ED25519_P = 2**255 - 19
+
+#: The seven y-coordinate encodings (sign bit cleared) of the eight edwards25519
+#: points of order 1, 2, 4 or 8, including the non-canonical spellings ``p`` and
+#: ``p + 1``. With the sign bit set or clear they are the 14 encodings of a
+#: small-order point. No private key exists for such a point, and one signature
+#: made without any secret verifies every message under it.
+_ED25519_SMALL_ORDER_Y: frozenset[bytes] = frozenset(
+    bytes.fromhex(encoded)
+    for encoded in (
+        "0000000000000000000000000000000000000000000000000000000000000000",
+        "0100000000000000000000000000000000000000000000000000000000000000",
+        "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05",
+        "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a",
+        "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+        "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+        "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+    )
+)
+
+
+def ed25519_key_problem(public_key: bytes) -> str | None:
+    """Why ``public_key`` cannot name a signer, or ``None`` when it can.
+
+    ``"length"`` for anything but 32 bytes, ``"small-order"`` for one of the 14
+    encodings of a point of order 1, 2, 4 or 8, and ``"non-canonical"`` for a
+    y-coordinate that is not reduced modulo p (y >= p). A verifier refuses an
+    envelope whose ``pubkey`` is such a key (``SPEC.md`` §3.2): under a
+    small-order key a constant signature verifies every envelope, and a
+    non-canonical key is a second spelling of another key. Never raises.
+
+    Example::
+
+        assert ed25519_key_problem(bytes.fromhex(env["pubkey"])) is None
+    """
+    if not isinstance(public_key, bytes | bytearray) or len(public_key) != 32:
+        return "length"
+    masked = bytes(public_key[:31]) + bytes([public_key[31] & 0x7F])
+    if masked in _ED25519_SMALL_ORDER_Y:
+        return "small-order"
+    if int.from_bytes(masked, "little") >= _ED25519_P:
+        return "non-canonical"
+    return None
+
+
+def is_rfc3339(value: object) -> bool:
+    """Whether ``value`` is an RFC 3339 §5.6 ``date-time`` with a valid calendar date,
+    time and offset. A leap second (``:60``) is refused: it cannot be checked
+    without a table of leap seconds. Never raises.
+
+    ``datetime.fromisoformat`` alone is not this test: it also accepts ISO 8601
+    forms RFC 3339 excludes (a bare date, week dates, the basic format, a space
+    for ``T``), and what it accepts differs between Python versions.
+
+    Example::
+
+        assert is_rfc3339("2026-01-01T00:00:00+00:00")
+    """
+    if not isinstance(value, str) or _RFC3339.fullmatch(value) is None:
+        return False
+    try:
+        datetime.fromisoformat(value.upper())
+    except ValueError:
+        return False
+    return True
+
 
 def _is_hex(value: object, length: int) -> bool:
     """Return whether *value* is a hex string of exactly *length* characters."""
@@ -94,7 +168,9 @@ def canonical_bytes(envelope: Envelope) -> bytes:
         payload = canonical_bytes(env)
     """
     body = {k: v for k, v in envelope.items() if k != "sig"}
-    return json.dumps(body, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    # allow_nan=False: NaN and the infinities are not JSON (SPEC.md §3.1); a
+    # value outside JSON raises ValueError instead of being signed.
+    return json.dumps(body, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
 
 
 def envelope_hash(envelope: Envelope) -> str:
@@ -108,8 +184,8 @@ def envelope_hash(envelope: Envelope) -> str:
 
         h = envelope_hash(env)
     """
-    body = json.dumps(envelope, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    return hashlib.sha256(body).hexdigest()
+    body = json.dumps(envelope, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return hashlib.sha256(body.encode("utf-8")).hexdigest()
 
 
 def _with_container(envelope: Envelope, container: dict[str, Any]) -> Envelope:
@@ -210,7 +286,7 @@ def issue_envelope(
     """Build and sign a complete envelope; the only way envelopes are minted.
 
     ``signing_key`` is the hex of a 32-byte Ed25519 private key. ``issued_at``
-    is validated (RFC 3339 via :meth:`datetime.fromisoformat`) but never
+    is validated (RFC 3339 §5.6, :func:`is_rfc3339`) but never
     generated here. Raises ``ValueError`` on an unknown outcome, a bad key,
     a malformed ``prev_hash``, an unparseable timestamp, or ``params`` that
     contains the reserved member ``"stellarminds.ai.hybrid_signatures"``
@@ -249,11 +325,9 @@ def issue_envelope(
     if prev_hash is not None and not _is_hex(prev_hash, 64):
         msg = "prev_hash must be None or a 64-character hex SHA-256"
         raise ValueError(msg)
-    try:
-        datetime.fromisoformat(issued_at)
-    except (ValueError, TypeError) as exc:
+    if not is_rfc3339(issued_at):
         msg = f"issued_at is not a valid RFC 3339 timestamp: {issued_at!r}"
-        raise ValueError(msg) from exc
+        raise ValueError(msg)
     if isinstance(params, dict) and PQ_PARAMS_KEY in params:
         # The member is reserved for the container this function builds. Caller
         # data under that name would be signed as if it were a container.
@@ -306,14 +380,10 @@ def _well_formed(candidate: object) -> Envelope | None:
         or not isinstance(env["outcome"], str)
         or env["outcome"] not in OUTCOMES
         or (env["prev_hash"] is not None and not _is_hex(env["prev_hash"], 64))
-        or not isinstance(env["issued_at"], str)
+        or not is_rfc3339(env["issued_at"])
         or not _is_hex(env["pubkey"], 64)
         or not _is_hex(env["sig"], 128)
     ):
-        return None
-    try:
-        datetime.fromisoformat(env["issued_at"])
-    except ValueError:
         return None
     return env
 
@@ -530,6 +600,17 @@ def verify_envelope_detailed(
             pq_present=_pq.find_container(candidate)[0],
         )
     present, container = _pq.find_container(env)
+    problem = ed25519_key_problem(bytes.fromhex(str(env["pubkey"])))
+    if problem is not None:
+        # A key nobody holds a private key for, or a second spelling of a key:
+        # refused before its signature is looked at (SPEC.md §3.2).
+        return VerifyResult(
+            False,
+            "signature",
+            f"pubkey cannot name a signer: {problem}",
+            classical_ok=False,
+            pq_present=present,
+        )
     try:
         pub = Ed25519PublicKey.from_public_bytes(bytes.fromhex(str(env["pubkey"])))
         pub.verify(bytes.fromhex(str(env["sig"])), canonical_bytes(env))
