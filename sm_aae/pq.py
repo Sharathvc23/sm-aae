@@ -45,12 +45,23 @@ A trusted key is trusted **for one signer**. The resolver is asked
 ``(issuer, alg, kid)``, where ``issuer`` is :func:`pq_subject` of the envelope's
 ``pubkey``: the Ed25519 key that signed it, as a ``did:key``. A key the verifier
 holds for another signer is not a key for this one.
+
+Trust on first use (``pq_trust_inline_pub=True``) applies only to a signer the
+verifier has no record of: no key in its resolver and no pin. For a signer the
+resolver holds keys for (it raises :class:`PQKeyNotEnrolledError` for any other
+``kid``) or one with a pin, a key only the envelope carries is never trusted and
+never pinned, whatever the switch says. Because a resolver that merely returns
+``None`` cannot say "enrolled", the switch is accepted together with a resolver
+only when the resolver is marked issuer-aware (:data:`PQ_ISSUER_AWARE_MARKER`), as
+:func:`pq_issuer_key_resolver` marks the one it builds; otherwise the call raises
+``ValueError``.
 """
 
 from __future__ import annotations
 
+import hashlib
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, cast
 
@@ -101,20 +112,45 @@ PQ_KEY_SOURCES = (PQ_KEY_RESOLVER, PQ_KEY_PINNED, PQ_KEY_INLINE)
 #:
 #: It is asked for every container entry, with or without ``pub``, and a key it
 #: returns is the key that is used: it is checked against ``kid``, and an entry
-#: whose ``pub`` is a different key fails (``key-conflict``). A resolver that
-#: holds a key for the issuer and is asked about another ``kid`` should return
-#: the issuer's key all the same: the entry then fails (``kid-mismatch``) under
-#: ``auto`` as well as ``pq-required``. The simplest resolver, a map from issuer
-#: to that issuer's key, does exactly that. It therefore rejects a genuine
-#: envelope that its signer signed with two or more ML-DSA keys (``issue_envelope``
-#: accepts several ``pq_signer``): the entry of the second key fails
-#: (``kid-mismatch``). A verifier whose signers issue with several keys needs a
-#: resolver that knows all of them, keyed by ``(issuer, kid)``. When it returns
+#: whose ``pub`` is a different key fails (``key-conflict``). When it returns
 #: ``None``, the envelope's own ``pub`` is not trusted in its place
-#: (``key-untrusted``). If it
-#: raises, or returns anything but key bytes or ``None``, the envelope is
-#: rejected (``resolver-error``).
+#: (``key-untrusted``). Two exceptions let it say more than ``None``:
+#:
+#: * :class:`PQKeyIssuerError`: it holds the key, but for another signer. The
+#:   envelope is rejected (``resolver-error``) under ``auto`` as well as
+#:   ``pq-required``.
+#: * :class:`PQKeyNotEnrolledError`: it holds keys for this signer, and ``kid`` is
+#:   none of them. Treated as ``None``, except that trust on first use
+#:   (``pq_trust_inline_pub``) then does not apply to this signer: a key the
+#:   envelope carries never overrides a signer the resolver knows. A resolver that
+#:   holds keys per signer MUST raise it, or trust on first use cannot tell an
+#:   enrolled signer from an unknown one.
+#:
+#: If it raises anything else, or returns anything but key bytes or ``None``, the
+#: envelope is rejected (``resolver-error``). :func:`pq_issuer_key_resolver` builds
+#: one that follows this whole contract from a map of signer to keys, and knows
+#: every key of a signer that issues with several ML-DSA keys (``issue_envelope``
+#: accepts several ``pq_signer``).
+#:
+#: ``pq_trust_inline_pub=True`` together with a resolver is accepted only when the
+#: resolver carries the attribute named by :data:`PQ_ISSUER_AWARE_MARKER` set to
+#: ``True``: a promise that it never answers ``None`` for a signer it holds keys
+#: for (it raises :class:`PQKeyNotEnrolledError` instead).
+#: :func:`pq_issuer_key_resolver` sets it; a hand-written resolver that keeps the
+#: promise may set it too. Without it the call raises ``ValueError``.
 PQKeyResolver = Callable[[str, str, str], bytes | None]
+
+#: The attribute that marks a key resolver as issuer-aware (see :data:`PQKeyResolver`).
+PQ_ISSUER_AWARE_MARKER = "__sm_pq_issuer_aware__"
+
+#: Bounds on the map :func:`pq_issuer_key_resolver` accepts.
+MAX_TRUSTED_ISSUERS = 4096
+MAX_KEYS_PER_ISSUER = 16
+#: Longest multibase public key accepted (the profile's own bound).
+MAX_PUB_CHARS = 4096
+#: Longest text taken as a ``did:key`` before it is decoded. An Ed25519 ``did:key``
+#: in its one spelling is 56 characters.
+MAX_DID_KEY_CHARS = 64
 
 _INSTALL_HINT = "install the 'pq' extra: pip install 'sm-aae[pq]'"
 
@@ -124,6 +160,53 @@ _ED25519_MULTICODEC = b"\xed\x01"  # varint(0xed), the ed25519-pub multicodec
 
 class PQUnavailableError(RuntimeError):
     """A post-quantum operation was requested but the ``pq`` extra is not installed."""
+
+
+class PQKeyIssuerError(LookupError):
+    """Raised by :func:`pq_issuer_key_resolver` for a key the verifier trusts, but only
+    for another signer. The profile turns it into a rejection (``resolver-error``)."""
+
+
+class PQKeyNotEnrolledError(LookupError):
+    """Raised by a key resolver: it holds ML-DSA keys for this signer, and the key
+    named by ``kid`` is not one of them.
+
+    It is "no key" for this entry, as ``None`` is, with one difference: the signer is
+    enrolled, so a key that only the envelope's own ``pub`` vouches for is never
+    trusted for it, even with ``pq_trust_inline_pub=True``. Trust on first use
+    applies only to a signer the verifier has no record of. Under ``auto`` such an
+    entry is ``not-checked`` / ``key-untrusted``, under ``pq-required`` the envelope
+    is rejected, and ``pq_pin_new`` never pins the key the envelope carries. Not a
+    subclass of :class:`PQKeyIssuerError`, nor the reverse.
+    """
+
+
+def is_issuer_aware(resolver: object) -> bool:
+    """Whether ``resolver`` is marked issuer-aware: its :data:`PQ_ISSUER_AWARE_MARKER`
+    attribute is ``True`` (not merely truthy). Such a resolver promises to raise
+    :class:`PQKeyNotEnrolledError` for an unknown ``kid`` of a signer it holds keys
+    for, which is what lets ``pq_trust_inline_pub`` tell an enrolled signer from an
+    unknown one."""
+    try:
+        return getattr(resolver, PQ_ISSUER_AWARE_MARKER, False) is True
+    except Exception:  # a resolver whose attribute lookup fails is simply not marked
+        return False
+
+
+def require_issuer_aware(trust_inline_pub: Any, resolver: Any) -> None:
+    """Raise ``ValueError`` when trust on first use is asked for together with a
+    resolver that is not marked issuer-aware (:func:`is_issuer_aware`).
+
+    Any truthy ``trust_inline_pub`` counts as asking for it, so a non-``bool``
+    switch that reaches a lower layer cannot slip past this guard. With no
+    resolver the switch is pure trust on first use and is not refused here."""
+    if trust_inline_pub and resolver is not None and not is_issuer_aware(resolver):
+        raise ValueError(
+            "pq_trust_inline_pub=True with a pq_key_resolver needs an issuer-aware "
+            "resolver: build it with pq_issuer_key_resolver(...), or set "
+            f"{PQ_ISSUER_AWARE_MARKER} = True on a resolver that raises "
+            "PQKeyNotEnrolledError for an unknown kid of a signer it holds keys for"
+        )
 
 
 @dataclass(frozen=True)
@@ -196,6 +279,111 @@ def _base58btc(data: bytes) -> str:
         digits = _B58_ALPHABET[remainder] + digits
     leading_zeros = len(data) - len(data.lstrip(b"\x00"))
     return _B58_ALPHABET[0] * leading_zeros + digits
+
+
+def _base58btc_decode(text: str) -> bytes | None:
+    """The bytes ``text`` encodes in base58btc, or ``None`` for a character outside
+    the alphabet. The caller bounds the length first."""
+    number = 0
+    for char in text:
+        digit = _B58_ALPHABET.find(char)
+        if digit < 0:
+            return None
+        number = number * 58 + digit
+    leading_zeros = len(text) - len(text.lstrip(_B58_ALPHABET[0]))
+    body = number.to_bytes((number.bit_length() + 7) // 8, "big") if number else b""
+    return b"\x00" * leading_zeros + body
+
+
+def _canonical_subject(subject: object) -> bool:
+    """Whether ``subject`` is an Ed25519 ``did:key`` in its one canonical spelling,
+    as :func:`pq_subject` writes it. The text is bounded before it is decoded."""
+    if not isinstance(subject, str) or len(subject) > MAX_DID_KEY_CHARS:
+        return False
+    if not subject.startswith("did:key:z"):
+        return False
+    raw = _base58btc_decode(subject[len("did:key:z") :])
+    if raw is None or len(raw) != 34 or not raw.startswith(_ED25519_MULTICODEC):
+        return False
+    return "did:key:z" + _base58btc(raw) == subject
+
+
+def pq_issuer_key_resolver(trusted: Mapping[str, Iterable[str]]) -> PQKeyResolver:
+    """A :data:`PQKeyResolver` over ``trusted``: for each signer (:func:`pq_subject`
+    of an envelope's ``pubkey``, the canonical Ed25519 ``did:key``), the ML-DSA
+    public keys the verifier trusts **for that signer**, each as a container's
+    ``pub`` member is written: multibase (base58btc, leading ``z``) of
+    ``multicodec || raw public key``. List every key a signer issues with.
+
+    The resolver returns a key only for the signer it is listed under. Asked about a
+    key that is listed, but only under other signers, it raises
+    :class:`PQKeyIssuerError`, so the envelope is rejected (``resolver-error``) under
+    ``auto`` as well as ``pq-required``. Asked about a signer it holds keys for,
+    under a ``kid`` that is none of them, it raises :class:`PQKeyNotEnrolledError`,
+    so ``pq_trust_inline_pub`` cannot put a key the envelope carries in place of
+    that signer's enrolled keys. Asked about a signer it holds no key for, it
+    returns ``None``. The resolver it returns is marked issuer-aware
+    (:data:`PQ_ISSUER_AWARE_MARKER`), so ``pq_trust_inline_pub=True`` may be combined
+    with it.
+
+    Raises ``ValueError`` / ``TypeError`` for a map that is not of this shape (a
+    signer that is not a canonical Ed25519 ``did:key``, a key that is not a
+    multibase ML-DSA public key, more than :data:`MAX_TRUSTED_ISSUERS` signers or
+    :data:`MAX_KEYS_PER_ISSUER` keys for one), and :class:`PQUnavailableError`
+    without the ``pq`` extra.
+    """
+    try:
+        from sm_signing import SigningError, multikey_decode
+    except ImportError as exc:
+        raise PQUnavailableError(
+            f"a resolver over ML-DSA public keys needs the hybrid profile implementation; "
+            f"{_INSTALL_HINT}"
+        ) from exc
+    if not isinstance(trusted, Mapping):
+        raise TypeError("trusted keys must be a mapping: signer did:key -> list of public keys")
+    if len(trusted) > MAX_TRUSTED_ISSUERS:
+        raise ValueError(f"more than {MAX_TRUSTED_ISSUERS} signers")
+    by_issuer: dict[tuple[str, str, str], bytes] = {}
+    known: set[tuple[str, str]] = set()
+    enrolled: set[str] = set()
+    for issuer, keys in trusted.items():
+        if not _canonical_subject(issuer):
+            raise ValueError("a signer is not a canonical Ed25519 did:key")
+        if isinstance(keys, str | bytes) or not isinstance(keys, Iterable):
+            raise TypeError(f"the keys of {issuer} must be a list of multibase public keys")
+        listed = list(keys)
+        if len(listed) > MAX_KEYS_PER_ISSUER:
+            raise ValueError(f"more than {MAX_KEYS_PER_ISSUER} keys for {issuer}")
+        for encoded in listed:
+            if not isinstance(encoded, str) or len(encoded) > MAX_PUB_CHARS:
+                raise ValueError(f"a key of {issuer} is not a multibase ML-DSA public key")
+            try:
+                alg, raw = multikey_decode(encoded, max_len=MAX_PUB_CHARS)
+            except (ValueError, SigningError) as exc:
+                raise ValueError(
+                    f"a key of {issuer} is not a multibase ML-DSA public key: {exc}"
+                ) from exc
+            if not alg.is_post_quantum:
+                raise ValueError(f"a key of {issuer} is an {alg} key, not an ML-DSA public key")
+            kid = "sha256:" + hashlib.sha256(raw).hexdigest()
+            by_issuer[(issuer, str(alg), kid)] = raw
+            known.add((str(alg), kid))
+            enrolled.add(issuer)
+
+    def resolve(issuer: str, alg: str, kid: str) -> bytes | None:
+        found = by_issuer.get((issuer, str(alg), kid))
+        if found is not None:
+            return found
+        if (str(alg), kid) in known:
+            raise PQKeyIssuerError(f"key {kid} is trusted for another signer, not for {issuer}")
+        if issuer in enrolled:
+            raise PQKeyNotEnrolledError(f"key {kid} is not one of the keys trusted for {issuer}")
+        return None
+
+    # It raises PQKeyNotEnrolledError as the contract asks, so trust on first use may
+    # be combined with it.
+    setattr(resolve, PQ_ISSUER_AWARE_MARKER, True)
+    return resolve
 
 
 def pq_subject(pubkey: str) -> str:
@@ -332,6 +520,13 @@ def check(
     and ``pin_new`` may pin it (trust on first use). Without it, ``pin_new`` pins
     only a key the verifier vouches for (``resolver`` or ``pinned``).
 
+    ``trust_inline_pub`` applies only to a signer the verifier has no record of.
+    For a signer the resolver holds keys for (it raised
+    :class:`PQKeyNotEnrolledError`), a key the envelope carries is treated exactly
+    as without the switch: ``key-untrusted``, rejected under ``pq-required``,
+    never pinned. For a pinned signer the profile implementation already refuses
+    any key but the pinned one (``binding-mismatch``).
+
     ``pin_new`` lets an accepted envelope whose every entry verified pin its key
     for a signer that has no pin yet; verification never writes to the store
     otherwise. The pin is written as the last act, after the envelope is
@@ -343,7 +538,12 @@ def check(
     missing, a container is not examined at all: ``auto`` accepts on the Ed25519
     signature and says so (``not-checked`` / ``backend-unavailable``) unless the
     signer is pinned; ``pq-required`` rejects.
+
+    Raises ``ValueError`` when ``trust_inline_pub`` is truthy and ``resolver`` is
+    not marked issuer-aware (:func:`require_issuer_aware`), under every policy and
+    before anything is examined, as :func:`verify_envelope` does.
     """
+    require_issuer_aware(trust_inline_pub, resolver)
     if policy == "classical":
         return PQCheck(
             True,
@@ -378,13 +578,14 @@ def check(
     stage: DeferredPins | None = None
     if pin_new and binding_store is not None:
         stage = DeferredPins(binding_store)
+    enrolled: set[tuple[str, str]] = set()
     try:
         result = verify_hybrid(
             container if present else None,
             canonical_for,
             classical_ok=True,
             policy=policy,
-            resolver=resolver_for_issuer(resolver, subject),
+            resolver=resolver_for_issuer(resolver, subject, enrolled),
             binding_store=stage if stage is not None else binding_store,
             subject=subject if binding_store is not None else None,
             trust_inline_pub=trust_inline_pub,
@@ -407,13 +608,18 @@ def check(
         key_source=None if result.key_source is None else str(result.key_source),
         pin_required=bool(result.pin_required),
     )
+    # Trust on first use is for a signer the verifier has no record of. When the
+    # resolver said it holds keys for this signer, a key the envelope carries is
+    # treated as without the switch.
     checked = _distrust_inline(
         checked,
         result.entries,
+        policy=policy,
         resolver=resolver,
         stage=stage,
         subject=subject,
-        trust_inline_pub=trust_inline_pub,
+        trust_inline_pub=trust_inline_pub and not enrolled,
+        enrolled=bool(enrolled),
     )
     if stage is None:
         return checked
@@ -427,19 +633,29 @@ def check(
 
 
 def resolver_for_issuer(
-    resolver: PQKeyResolver | None, issuer: str
+    resolver: PQKeyResolver | None,
+    issuer: str,
+    enrolled: set[tuple[str, str]] | None = None,
 ) -> Callable[[Any, str], bytes | None] | None:
     """The verifier's resolver, narrowed to one issuer.
 
     The profile implementation asks ``(alg, kid)``. What it is given is a closure
     over the ``issuer`` of the envelope being checked, so the verifier's resolver
-    always answers the question "is this the key of *this* signer".
+    always answers the question "is this the key of *this* signer". A
+    :class:`PQKeyNotEnrolledError` is answered with ``None`` (no key for this entry)
+    and noted in ``enrolled``: the signer is known, so trust on first use does not
+    apply to it.
     """
     if resolver is None:
         return None
 
     def resolve(alg: Any, kid: str) -> bytes | None:
-        return resolver(issuer, str(alg), kid)
+        try:
+            return resolver(issuer, str(alg), kid)
+        except PQKeyNotEnrolledError:
+            if enrolled is not None:
+                enrolled.add((str(alg), kid))
+            return None
 
     return resolve
 
@@ -527,10 +743,12 @@ def _distrust_inline(
     checked: PQCheck,
     entries: Sequence[Any],
     *,
+    policy: str,
     resolver: PQKeyResolver | None,
     stage: DeferredPins | None,
     subject: str,
     trust_inline_pub: bool,
+    enrolled: bool = False,
 ) -> PQCheck:
     """The rule for a key only the envelope carries (key source ``inline``).
 
@@ -549,6 +767,11 @@ def _distrust_inline(
        entry is withdrawn: a pin is written only when every entry verified under
        a key the verifier vouches for. Otherwise whoever holds the Ed25519 key
        could pin an ML-DSA key of their own and lock the real signer out.
+
+    ``trust_inline_pub`` is passed here as ``False`` when the resolver holds keys
+    for this signer (``enrolled``), even if the verifier set the switch: the
+    profile implementation was told to trust such a key and has accepted it under
+    ``pq-required`` too, so that decision is withdrawn here.
     """
     inline_only = [
         e
@@ -574,39 +797,55 @@ def _distrust_inline(
                 detail=f"accepted: {trusted[0].detail}",
             )
         else:
+            accepted = checked.accepted and (
+                trust_inline_pub or (not checked.pin_required and policy != "pq-required")
+            )
             checked = replace(
                 checked,
-                accepted=checked.accepted and (trust_inline_pub or not checked.pin_required),
+                accepted=accepted,
                 status=PQ_NOT_CHECKED,
                 reason="key-untrusted",
-                detail=_inline_detail(resolver is not None, trust_inline_pub),
+                detail=_inline_detail(resolver is not None, trust_inline_pub, enrolled, accepted),
                 key_source=PQ_KEY_INLINE,
             )
     if not trust_inline_pub and stage is not None and stage.unstage(subject):
+        why = (
+            "the key resolver holds other keys for this signer"
+            if enrolled
+            else "pq_trust_inline_pub=True pins it on first use"
+        )
         checked = replace(
             checked,
             detail=(
                 f"{checked.detail}; no pin was written: only the envelope's own 'pub' "
-                "vouches for its key (pq_trust_inline_pub=True pins it on first use)"
+                f"vouches for its key ({why})"
             ),
         )
     return checked
 
 
-def _inline_detail(has_resolver: bool, trust_inline_pub: bool) -> str:
+def _inline_detail(
+    has_resolver: bool, trust_inline_pub: bool, enrolled: bool = False, accepted: bool = True
+) -> str:
     """One sentence for an envelope whose ML-DSA signature verifies only under
     its own ``pub``."""
-    nobody = (
-        "the key resolver holds no key for this signer and kid"
-        if has_resolver
-        else "no key resolver or pin vouches for that key"
-    )
+    if enrolled:
+        nobody = (
+            "the key resolver holds other keys for this signer, so pq_trust_inline_pub "
+            "does not apply"
+        )
+    elif has_resolver:
+        nobody = "the key resolver holds no key for this signer and kid"
+    else:
+        nobody = "no key resolver or pin vouches for that key"
     head = "the ML-DSA signature verifies only under the envelope's own 'pub', and " + nobody
     if trust_inline_pub:
         return (
             f"accepted by trust on first use (pq_trust_inline_pub=True): {head}; the "
             "post-quantum signature is reported as not trusted"
         )
+    if not accepted:
+        return f"rejected: {head}, so the post-quantum signature is not trusted"
     return (
         f"{head}, so the post-quantum signature is not trusted; the envelope rests on "
         "its Ed25519 signature only"

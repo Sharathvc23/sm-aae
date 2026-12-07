@@ -4,7 +4,7 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
-## [0.2.0] — 2026-12-06
+## [0.2.0] — Unreleased
 
 Optional post-quantum signatures. The envelope format is unchanged, and without
 the new arguments issuing is byte-for-byte what 0.1.0 produced. Every envelope
@@ -79,10 +79,29 @@ member in `params`, and `order_chain` requires a chain to be signed by one key
   member, and whether it was there. An issuer that passes a requester's `params`
   issues its decision, a denial included, with `clean`, so a requester cannot stop
   its own denial from being recorded by sending the member.
+- **Trust on first use never overrides an enrolled signer, and needs an
+  issuer-aware resolver** (`SPEC.md` §7.4, §7.10, §7.12).
+  `pq_trust_inline_pub=True` applies only to a signer with no key in the resolver
+  and no pin. A resolver says it holds keys for a signer by raising
+  `PQKeyNotEnrolledError` for any other `kid`; an in-envelope key for such a
+  signer is then `key-untrusted`, rejected under `pq-required` and never pinned,
+  whatever the switch says. `pq_issuer_key_resolver({did_key: [multibase key,
+  ...]})` builds a resolver that follows this contract (and raises
+  `PQKeyIssuerError` for a key held for another signer). Because a resolver that
+  merely answers `None` cannot say "enrolled", `pq_trust_inline_pub=True`
+  together with a resolver is accepted only when the resolver is marked
+  issuer-aware (`__sm_pq_issuer_aware__ = True`; `PQ_ISSUER_AWARE_MARKER`,
+  `is_issuer_aware`); `pq_issuer_key_resolver` marks its resolver, and any other
+  combination raises `ValueError`. With no resolver the switch is pure trust on
+  first use. No stored vector or vector configuration changes for this.
+  The low-level `sm_aae.pq.check` carries the same guard (`pq.require_issuer_aware`,
+  which the verifier also calls), and any truthy `trust_inline_pub` counts as the
+  opt-in there.
 - `pq_signing_input(envelope)`, `pq_subject(pubkey)` (the `did:key` a signer's
-  key is pinned under), `pq_available()`, `PQUnavailableError`, and the
-  constants `PQ_PARAMS_KEY`, `PQ_PROFILE`, `PQ_POLICIES`, `PQ_STATUSES`,
-  `PQ_KEY_SOURCES`.
+  key is pinned under), `pq_available()`, `PQUnavailableError`,
+  `pq_issuer_key_resolver`, `PQKeyNotEnrolledError`, `PQKeyIssuerError`,
+  `is_issuer_aware`, and the constants `PQ_PARAMS_KEY`, `PQ_PROFILE`,
+  `PQ_POLICIES`, `PQ_STATUSES`, `PQ_KEY_SOURCES`, `PQ_ISSUER_AWARE_MARKER`.
 - **Optional extra `pq`** (`pip install 'sm-aae[pq]'`), which installs
   `sm-signing[pq]>=0.3.1`. It is imported lazily. Without it the library imports
   and behaves as before: a container is reported `not-checked` /

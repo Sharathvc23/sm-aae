@@ -191,3 +191,8 @@ def test_plain_use_never_imports_the_implementation() -> None:
     )
     assert done.returncode == 0, done.stderr
     assert json.loads(done.stdout) == {"imported": False}
+
+
+def test_the_issuer_resolver_needs_the_extra(no_pq: None) -> None:
+    with pytest.raises(PQUnavailableError, match="pq"):
+        sm_aae.pq_issuer_key_resolver({})
