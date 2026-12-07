@@ -32,7 +32,10 @@ member in `params`, and `order_chain` requires a chain to be signed by one key
   version (`2026-01-01T00:00:00.Z` was accepted on 3.11 and 3.12 and refused on
   3.13). An envelope issued by 0.1.0 with such a timestamp no longer verifies;
   every timestamp written by `datetime.isoformat()` with a time zone is unaffected,
-  and lower-case `t` / `z`, which RFC 3339 allows, are now accepted.
+  and lower-case `t` / `z`, which RFC 3339 allows, are now accepted. The offset
+  is range-checked too: hours 00-23 and minutes 00-59, so `+05:60` (which
+  `datetime.fromisoformat` reads as 6 hours) is refused at issue and at
+  verification.
 - **NaN and the infinities are refused.** They are not JSON, but were signed and
   verified as the bare words `NaN` / `Infinity`. `canonical_bytes` and
   `envelope_hash` now raise `ValueError` for them; `issue_envelope` refuses such
@@ -40,6 +43,14 @@ member in `params`, and `order_chain` requires a chain to be signed by one key
 - **`SPEC.md` §3.1 now states the serialization exactly** (code-point key order,
   `\u` escapes for U+007F and every non-ASCII character, Python float `repr`), and
   where it differs from RFC 8785. The bytes are those of 0.1.0; no vector changes.
+  It also defines which numbers are integers: the JSON spelling decides (a number
+  written with `.` or an exponent is a float, `1.0` included), and a verifier
+  must keep that distinction when it parses an envelope.
+- **`issue_envelope` refuses `params` with a key that is not a string**, at any
+  depth, with `ValueError`. `json.dumps` sorted int keys numerically before
+  writing them as strings, so `{10: …, 9: …}` was signed in an order a JSON
+  reader does not reproduce: the envelope verified in-process and failed after a
+  JSON round trip. Mixed key types raised `TypeError`. This existed in 0.1.0.
 
 ### Added
 
