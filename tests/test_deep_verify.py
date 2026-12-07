@@ -14,6 +14,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import itertools
+import json
 from typing import Any
 
 import pytest
@@ -269,6 +270,9 @@ def test_order_chain_matches_a_brute_force_oracle() -> None:
         "2026-07-04T00:00:00.123456789Z",
         "2026-07-04t00:00:00z",
         "2024-02-29T23:59:59+14:00",
+        "2026-07-04T00:00:00+23:59",
+        "2026-07-04T00:00:00-23:59",
+        "2026-07-04T00:00:00+05:59",
     ],
 )
 def test_rfc3339_timestamps_are_accepted(value: str) -> None:
@@ -295,6 +299,15 @@ def test_rfc3339_timestamps_are_accepted(value: str) -> None:
         "2026-02-29T00:00:00Z",
         "2026-07-04T24:00:00Z",
         "2026-07-04T00:00:00+24:00",
+        # Offset minutes 60-99 and hours above 23 (RFC 3339 time-numoffset);
+        # ``datetime.fromisoformat`` accepts the minutes as a timedelta.
+        "2026-07-04T05:06:07+05:60",
+        "2026-07-04T05:06:07+05:83",
+        "2026-07-04T05:06:07-05:99",
+        "2026-07-04T05:06:07+00:60",
+        "2026-07-04T05:06:07+25:00",
+        "2026-07-04T05:06:07-30:00",
+        "2026-07-04T05:06:07+99:99",
         "2016-12-31T23:59:60Z",
         chr(0xFF12) + "026-07-04T00:00:00Z",  # a non-ASCII digit
         "",
@@ -326,3 +339,101 @@ def test_reduced_keys_just_below_p_are_not_refused_as_non_canonical(y: int) -> N
 def test_an_empty_agent_id_is_not_an_envelope() -> None:
     env = _issue(_sk(), agent="")
     assert verify_envelope_detailed(env).stage == "structure"
+
+
+# --- Integers and floats (SPEC.md §3.1) -----------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("value", "token"),
+    [
+        (1.0, "1.0"),
+        (-0.0, "-0.0"),
+        (100.0, "100.0"),
+        (1e16, "1e+16"),
+        (1e-07, "1e-07"),
+        (5e-324, "5e-324"),
+    ],
+)
+def test_a_float_stays_a_float_through_json(value: float, token: str) -> None:
+    env = _issue(_sk(), params={"x": value})
+    assert f'"x":{token}'.encode() in canonical_bytes(env)
+    again = json.loads(json.dumps(env))
+    assert type(again["action"]["params"]["x"]) is float
+    assert verify_envelope(again)
+
+
+@pytest.mark.parametrize(("value", "other"), [(1.0, 1), (1, 1.0), (-0.0, 0)])
+def test_integer_and_float_spellings_are_different_bytes(value: float, other: float) -> None:
+    # A verifier that reads ``1.0`` as the integer 1 (or the reverse) computes
+    # other bytes, so the signature fails: SPEC.md §3.1 makes it keep the kinds.
+    env = _issue(_sk(), params={"x": value})
+    assert verify_envelope(env)
+    changed = copy.deepcopy(env)
+    changed["action"]["params"]["x"] = other
+    assert canonical_bytes(changed) != canonical_bytes(env)
+    assert verify_envelope(changed) is False
+
+
+@pytest.mark.parametrize("text", ["-0", "1E2", "1e2", "0.10", "12345678901234567890123"])
+def test_json_spellings_map_to_one_canonical_token(text: str) -> None:
+    value = json.loads(text)
+    expected = {"-0": "0", "1E2": "100.0", "1e2": "100.0", "0.10": "0.1"}.get(text, text)
+    env = _issue(_sk(), params={"x": value})
+    assert f'"x":{expected}'.encode() in canonical_bytes(env)
+    assert verify_envelope(json.loads(json.dumps(env)))
+
+
+def test_a_bool_is_not_an_integer() -> None:
+    env = _issue(_sk(), params={"t": True, "f": False})
+    assert b'"f":false' in canonical_bytes(env) and b'"t":true' in canonical_bytes(env)
+
+
+# --- params keys must be strings ------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {10: "a", 9: "b"},
+        {1: "a"},
+        {"outer": {2: "a", 10: "b"}},
+        {"list": [{"ok": 1}, {3: "x"}]},
+        {"tuple": ({None: 1},)},
+        {1.5: "a"},
+        {True: "a"},
+        {"a": 1, 2: "mixed"},
+        {("k",): 1},
+    ],
+)
+def test_params_with_a_non_string_key_are_refused(params: dict) -> None:
+    with pytest.raises(ValueError, match="keys must be strings"):
+        _issue(_sk(), params=params)
+
+
+def test_why_non_string_keys_are_refused() -> None:
+    # json.dumps sorts int keys numerically, then writes them as strings, so the
+    # signed order is not the code-point order a JSON reader reproduces.
+    body = {10: "a", 9: "b"}
+    signed = json.dumps(body, sort_keys=True, separators=(",", ":"))
+    reread = json.dumps(json.loads(signed), sort_keys=True, separators=(",", ":"))
+    assert signed == '{"9":"b","10":"a"}'
+    assert reread == '{"10":"a","9":"b"}'
+
+
+def test_string_keys_at_every_depth_are_accepted() -> None:
+    params = {"a": {"b": [{"c": {"d": 1}}, ({"e": None},)]}, "": 0, "\u00e9": "x"}
+    env = _issue(_sk(), params=params)
+    assert verify_envelope(json.loads(json.dumps(env)))
+
+
+def test_deeply_nested_params_are_checked_without_recursion() -> None:
+    params: dict = {"leaf": 1}
+    for _ in range(5000):
+        params = {"n": params}
+    inner = params
+    for _ in range(4999):
+        inner = inner["n"]
+    inner["n"] = {7: "bad"}
+    with pytest.raises(ValueError, match="keys must be strings"):
+        _issue(_sk(), params=params)

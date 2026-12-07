@@ -77,9 +77,12 @@ _ACTION_FIELDS = frozenset({"verb", "resource", "params"})
 
 #: RFC 3339 §5.6 ``date-time``: full date, ``T``, full time with an optional
 #: fraction, then ``Z`` or a numeric offset. ``T`` and ``Z`` may be lower case
-#: (RFC 3339 §5.6, note). ASCII digits only.
+#: (RFC 3339 §5.6, note). ASCII digits only. The offset's range (hours 00-23,
+#: minutes 00-59) is checked here, because ``datetime.fromisoformat`` accepts
+#: offset minutes 60-99 (``+05:60``) and turns them into a timedelta.
 _RFC3339 = re.compile(
-    r"[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:[Zz]|[+-][0-9]{2}:[0-9]{2})"
+    r"[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?"
+    r"(?:[Zz]|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])"
 )
 
 _ED25519_P = 2**255 - 19
@@ -269,6 +272,28 @@ def strip_reserved(params: Mapping[str, Any]) -> tuple[dict[str, Any], bool]:
     return clean, removed
 
 
+def _non_string_key(value: object) -> str | None:
+    """The ``repr`` of an object key in ``value`` (searched through dicts, lists
+    and tuples, at any depth) that is not a ``str``, or ``None`` when every key is
+    a string. Iterative, so deep nesting cannot exhaust the recursion limit."""
+    stack: list[object] = [value]
+    seen: set[int] = set()
+    while stack:
+        item = stack.pop()
+        if isinstance(item, dict | list | tuple):
+            if id(item) in seen:
+                continue
+            seen.add(id(item))
+        if isinstance(item, dict):
+            for key, member in item.items():
+                if not isinstance(key, str):
+                    return repr(key)
+                stack.append(member)
+        elif isinstance(item, list | tuple):
+            stack.extend(item)
+    return None
+
+
 def issue_envelope(
     signing_key: str,
     *,
@@ -288,8 +313,10 @@ def issue_envelope(
     ``signing_key`` is the hex of a 32-byte Ed25519 private key. ``issued_at``
     is validated (RFC 3339 §5.6, :func:`is_rfc3339`) but never
     generated here. Raises ``ValueError`` on an unknown outcome, a bad key,
-    a malformed ``prev_hash``, an unparseable timestamp, or ``params`` that
-    contains the reserved member ``"stellarminds.ai.hybrid_signatures"``
+    a malformed ``prev_hash``, an unparseable timestamp, ``params`` with an
+    object key that is not a string (at any depth: JSON keys are strings, and an
+    int key would be signed in an order a JSON reader does not reproduce), or
+    ``params`` that contains the reserved member ``"stellarminds.ai.hybrid_signatures"``
     (:data:`sm_aae.PQ_PARAMS_KEY`), with or without ``pq_signer``: that name holds
     only the container this function builds. ``params`` often describes what a
     requester asked for: an issuer that copies a requester's ``params`` passes
@@ -327,6 +354,15 @@ def issue_envelope(
         raise ValueError(msg)
     if not is_rfc3339(issued_at):
         msg = f"issued_at is not a valid RFC 3339 timestamp: {issued_at!r}"
+        raise ValueError(msg)
+    bad_key = _non_string_key(params)
+    if bad_key is not None:
+        # JSON object keys are strings. ``json.dumps`` would turn an int key into
+        # one, but sort it numerically first (``{10: .., 9: ..}``), so the signed
+        # bytes are not the §3.1 bytes of the envelope a JSON reader sees, and the
+        # envelope stops verifying after a round trip. Mixed key types would raise
+        # ``TypeError`` from the sort instead of this ``ValueError``.
+        msg = f"params keys must be strings at every level, got {bad_key}"
         raise ValueError(msg)
     if isinstance(params, dict) and PQ_PARAMS_KEY in params:
         # The member is reserved for the container this function builds. Caller

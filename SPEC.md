@@ -100,17 +100,32 @@ since 0.1.0):
   digits, a character above U+FFFF as its UTF-16 surrogate pair. `/` is not
   escaped. The canonical bytes are therefore always ASCII. (RFC 8785 writes U+007F
   and non-ASCII characters as raw UTF-8.)
-- **Numbers.** An integer is written in decimal, with `-` for a negative value and
-  no leading zeros, at any magnitude. A non-integer number is written as Python's
-  `repr` of the IEEE 754 double (for example `1.0`, `1e-07`, `1e+16`), which is
-  not the RFC 8785 form. NaN and the infinities are not JSON: an issuer MUST
-  refuse them and a verifier MUST reject an envelope that contains them.
+- **Numbers.** Whether a number is an integer is decided by how it is written in
+  JSON, not by its value. A number written with neither a fraction (`.`) nor an
+  exponent (`e` or `E`) is an **integer**; a number written with either is a
+  **float**, even when its value is whole (`1.0`, `1e2`). An integer is written in
+  decimal, with `-` for a negative value and no leading zeros, at any magnitude
+  (so `-0` is written `0`). A float is read as the nearest IEEE 754 double and
+  written as Python's `repr` of that double (for example `1.0`, `1e-07`,
+  `1e+16`), which is not the RFC 8785 form; that form always contains `.` or `e`,
+  so a float stays a float when the canonical bytes are read again. A verifier
+  MUST keep the distinction when it parses an envelope: a JSON reader that turns
+  `1.0` into the integer `1`, or `1` into the double `1.0`, computes different
+  bytes and the signature fails. In the reference implementation the two kinds
+  are Python's `int` (not `bool`) and `float`, which is what Python's `json`
+  module produces from the two spellings. NaN and the infinities are not JSON: an
+  issuer MUST refuse them and a verifier MUST reject an envelope that contains
+  them.
+- **Object keys** are strings. An issuer MUST refuse `params` that contain an
+  object, at any depth, with a key that is not a string.
 - `true`, `false` and `null` as written.
 
 For `params` that contain only strings in U+0020 to U+007E, integers of magnitude
 at most 2^53 − 1, booleans, null, and objects and arrays of these, the canonical
 bytes are identical to RFC 8785. An issuer that wants its envelopes verified by
-tools built on RFC 8785 keeps `params` within that set.
+tools built on RFC 8785 keeps `params` within that set. An issuer SHOULD NOT put
+floats in `params`: many JSON readers do not keep the integer and float
+distinction above, and the envelope then fails to verify with them.
 
 ### 3.2 Signature
 
@@ -141,7 +156,9 @@ covers `sig`, the chain commits to the signed artifacts themselves.
 
 `issued_at` MUST be an RFC 3339 §5.6 `date-time`: `YYYY-MM-DD`, `T`, `hh:mm:ss`,
 an optional fraction of any number of digits, then `Z` or `+hh:mm` / `-hh:mm`
-(`T` and `Z` may be lower case). The date, time and offset MUST be valid. A leap
+(`T` and `Z` may be lower case). The date, time and offset MUST be valid; an
+offset's hour is 00 to 23 and its minute 00 to 59, so `+05:60` and `+24:00` are
+refused. A leap
 second (`:60`) is refused, because it cannot be checked without a table of leap
 seconds. Other ISO 8601 forms (a date alone, week or ordinal dates, the basic
 format, a space for `T`, an offset without a colon, a missing offset) are not
