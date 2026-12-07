@@ -397,7 +397,9 @@ def _check_pq_args(
     """Reject post-quantum arguments that are programming errors. They raise
     instead of returning a verdict: an unknown policy must not silently select a
     weaker one, and a switch that widens what is trusted or writes a pin must be
-    an actual ``bool``, not something truthy."""
+    an actual ``bool``, not something truthy. Trust on first use together with a
+    resolver that is not marked issuer-aware is refused for the same reason: such
+    a resolver cannot say that it holds keys for a signer."""
     _pq.check_policy(pq_policy)
     for name, value in (("pq_trust_inline_pub", pq_trust_inline_pub), ("pq_pin_new", pq_pin_new)):
         if not isinstance(value, bool):
@@ -416,6 +418,13 @@ def _check_pq_args(
             raise TypeError(f"{shape}; this one cannot be called that way: {exc}") from exc
         except ValueError:
             pass  # no introspectable signature (some builtins): it is called as documented
+        if pq_trust_inline_pub and not _pq.is_issuer_aware(pq_key_resolver):
+            raise ValueError(
+                "pq_trust_inline_pub=True with a pq_key_resolver needs an issuer-aware "
+                "resolver: build it with pq_issuer_key_resolver(...), or set "
+                f"{_pq.PQ_ISSUER_AWARE_MARKER} = True on a resolver that raises "
+                "PQKeyNotEnrolledError for an unknown kid of a signer it holds keys for"
+            )
     if pq_binding_store is not None and not (
         callable(getattr(pq_binding_store, "get", None))
         and callable(getattr(pq_binding_store, "pin", None))
@@ -488,7 +497,15 @@ def verify_envelope_detailed(
     ``pq_trust_inline_pub=True`` lets a key from ``pub`` alone satisfy
     ``"pq-required"``. That is trust on first use: it shows that *some* ML-DSA key
     signed the envelope, not that the key is the signer's, and adds nothing
-    against a forged Ed25519 signature. ``pq_pin_new=True`` pins the signer's key
+    against a forged Ed25519 signature. It applies only to a signer the verifier
+    has no record of: for a signer ``pq_key_resolver`` holds keys for (it raises
+    :class:`sm_aae.PQKeyNotEnrolledError` for any other ``kid``, as
+    :func:`sm_aae.pq_issuer_key_resolver` does), or one with a pin, a different
+    key in ``pub`` is ``key-untrusted`` or ``binding-mismatch`` whatever the switch
+    says: rejected under ``"pq-required"``, never pinned. Together with a resolver
+    it is accepted only when the resolver is marked issuer-aware
+    (``__sm_pq_issuer_aware__ = True``, which :func:`sm_aae.pq_issuer_key_resolver`
+    sets); otherwise the call raises ``ValueError``. ``pq_pin_new=True`` pins the signer's key
     when it has no pin yet, the envelope is accepted and every entry verified
     (the strongest suite present), as the last act of the verification. It pins
     only a key the verifier vouches for (``pq_key_resolver`` or an existing pin);
@@ -498,8 +515,9 @@ def verify_envelope_detailed(
     ``pq_binding_store``.
 
     Never raises for a bad envelope. An unknown ``pq_policy``, a non-``bool``
-    switch, a resolver or store of the wrong shape and ``pq_pin_new`` without a
-    store are programming errors and raise. An exception raised by the binding
+    switch, a resolver or store of the wrong shape, ``pq_pin_new`` without a
+    store and ``pq_trust_inline_pub=True`` with a resolver that is not marked
+    issuer-aware are programming errors and raise. An exception raised by the binding
     store itself propagates.
 
     Example::

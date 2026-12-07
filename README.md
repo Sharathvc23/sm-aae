@@ -187,15 +187,25 @@ What to know before turning it on:
   never verifies another signer's envelope. A resolver that holds one key per
   signer (like the example above) rejects a genuine envelope signed with two or
   more of that signer's ML-DSA keys; if your signers issue with several keys,
-  look keys up by `(issuer, kid)` and hold all of them. The resolver is asked
-  for every signature and wins over the envelope's own `pub`; when it returns
-  `None`, the envelope's own `pub` is not trusted in its place
+  build the resolver with `pq_issuer_key_resolver({did_key: [multibase key,
+  ...]})`, which looks keys up by `(issuer, kid)`, raises
+  `PQKeyNotEnrolledError` for any other `kid` of a signer it holds keys for, and
+  raises `PQKeyIssuerError` for a key it holds for another signer. The resolver
+  is asked for every signature and wins over the envelope's own `pub`; when it
+  returns `None`, the envelope's own `pub` is not trusted in its place
   (`key-untrusted`). `pq_binding_store` holds one pinned ML-DSA key per signer, looked up under `sm_aae.pq_subject(env["pubkey"])` (the
   `did:key` of the Ed25519 key, not `agent_id`). For a pinned signer, `auto` is
   as strict as `pq-required`. Verification never writes a pin unless
   `pq_pin_new=True`, and then only for a key the resolver or an existing pin
   vouches for; `pq_trust_inline_pub=True` lets a key from `pub` alone satisfy
   `pq-required` and be pinned (trust on first use). Both are off by default.
+  Trust on first use applies only to a signer you have no record of: for a
+  signer your resolver holds keys for, or one with a pin, a different key in
+  `pub` is refused under `pq-required`, untrusted under `auto` and never pinned.
+  Together with a resolver it is accepted only when the resolver is marked
+  issuer-aware (`__sm_pq_issuer_aware__ = True`): `pq_issuer_key_resolver` marks
+  its resolver, a hand-written one that raises `PQKeyNotEnrolledError` may set
+  the attribute, and any other resolver makes the call raise `ValueError`.
 - **Do not enrol signers by trust on first use if they may have issued envelopes
   with 0.1.0.** 0.1.0 signed whatever `params` held, so in an envelope it issued
   from a requester's `params`, the requester may have placed a container signed

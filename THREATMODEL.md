@@ -85,6 +85,14 @@ carries, unless the verifier also opted in to trust on first use
 (`pq_trust_inline_pub`): otherwise a forger's first envelope would enrol the
 forger's key and lock the real signer out.
 
+Trust on first use applies only to a signer the verifier has no record of. For a
+signer its resolver holds keys for, or one with a pin, a key that only the
+envelope carries is never trusted, accepted under `pq-required` or pinned, even
+with `pq_trust_inline_pub=True`. Together with a resolver the opt-in is accepted
+only when the resolver is marked issuer-aware, so that it can say "I hold keys
+for this signer, but not this one" (`PQKeyNotEnrolledError`); a resolver that can
+only answer "no key" is refused with an error.
+
 In a chain, a pin applies from the signer's first hybrid envelope onward. The
 plain envelopes before it are protected by that hybrid envelope, whose
 `prev_hash` its post-quantum signature covers, not by a signature of their own:

@@ -174,8 +174,19 @@ def strip_container(envelope: dict[str, Any]) -> None:
 
 def resolver_for(*signers: Signer, signed_by: str) -> Callable[[str, str, str], bytes | None]:
     """A key resolver that trusts the public keys of ``signers`` for ONE signer:
-    the holder of the Ed25519 signing key ``signed_by``. An exact
-    ``(issuer, alg, kid)`` lookup that answers ``None`` for anything else."""
+    the holder of the Ed25519 signing key ``signed_by``. Built by
+    ``pq_issuer_key_resolver``: it raises ``PQKeyNotEnrolledError`` for any other
+    ``kid`` of that signer, answers ``None`` for any other signer, and is marked
+    issuer-aware."""
+    from sm_aae import pq_issuer_key_resolver
+
+    return pq_issuer_key_resolver({pq_subject(pubkey_of(signed_by)): [pub_of(s) for s in signers]})
+
+
+def bare_resolver_for(*signers: Signer, signed_by: str) -> Callable[[str, str, str], bytes | None]:
+    """Like :func:`resolver_for`, but written by hand: an exact
+    ``(issuer, alg, kid)`` lookup that answers ``None`` for anything else, without
+    the issuer-aware marker. It cannot say that it holds keys for a signer."""
     issuer = pq_subject(pubkey_of(signed_by))
     keys = {(issuer, str(s.alg), kid_of(s)): s.public_key_bytes() for s in signers}
 

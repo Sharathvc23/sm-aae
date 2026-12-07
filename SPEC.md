@@ -362,6 +362,18 @@ alone. Only a key the verifier got from somewhere else tells the two apart.
   opt-in MUST be off by default. It changes the decision, never the report: the
   outcome MUST still be reported as *not checked*, reason `key-untrusted`, key
   source `inline`, and never as *verified*.
+- **Trust on first use never overrides an enrolled signer.** The opt-in applies
+  only to a signer the verifier has no record of: its resolver holds no key for
+  that signer and its store holds no pin. If the resolver holds a key for the
+  signer, an in-envelope key that differs from every key it holds is treated
+  exactly as without the opt-in: *not checked*, reason `key-untrusted`, accepted
+  on Ed25519 under `auto` (unless the signer is pinned), rejected under
+  `pq-required`, and never pinned. If the signer is pinned, a different key is a
+  `binding-mismatch`. A resolver says "I hold keys for this signer, but not this
+  `kid`" by raising `PQKeyNotEnrolledError` (§7.10); one that answers only "no
+  key" cannot tell an enrolled signer from an unknown one. The reference
+  library therefore accepts the opt-in together with a resolver only when the
+  resolver is marked issuer-aware (§7.12); otherwise the call is an error.
 
 `auto` is the migration policy. For a signer without a pin it never rejects an
 envelope that is valid without the extension and does not use the reserved
@@ -668,14 +680,18 @@ Both rest on a record the verifier made before the forgery became possible
 `(issuer, alg, kid)` and sees who signed. A verifier whose resolver holds the
 keys of several signers MUST NOT accept, under any policy, an envelope under one
 signer's Ed25519 key as verified by another signer's ML-DSA key. A resolver
-that holds a key for the signer and is asked about another `kid` SHOULD return
-the signer's key all the same: the entry then fails (`kid-mismatch`) under
-`auto` as well as `pq-required`. A consequence: a resolver that holds one key
-per signer rejects a genuine envelope whose signer signed it with two or more
-ML-DSA keys (§7.2 allows several entries), because the entry of the key it does
-not know fails. A verifier whose signers issue with several keys needs a resolver
-that holds all of them for that signer and looks them up by `(issuer, kid)`. A
-pin ties one ML-DSA key to one Ed25519 key in the same way.
+that holds keys for the signer and is asked about another `kid` MUST NOT answer
+"no key" as if it had never heard of the signer: it raises
+`PQKeyNotEnrolledError` (the entry is then *not checked*, `key-untrusted`, and the
+opt-in of §7.4 does not apply to this signer), or returns the signer's key, in
+which case the entry fails (`kid-mismatch`). A resolver that returns one key per
+signer for any `kid` rejects a genuine envelope whose signer signed it with two
+or more ML-DSA keys (§7.2 allows several entries), because the entry of the key
+it does not know fails. A verifier whose signers issue with several keys needs a
+resolver that holds all of them for that signer and looks them up by
+`(issuer, kid)`, raising `PQKeyNotEnrolledError` for any other `kid` of that
+signer; `pq_issuer_key_resolver` builds one. A pin ties one ML-DSA key to one
+Ed25519 key in the same way.
 
 **Fail closed.** An entry the verifier cannot evaluate is not a verified
 signature. An unknown `alg`, a malformed or oversized container, a `pub` that
@@ -748,11 +764,22 @@ In the reference library the extension needs the optional `pq` dependency
   them only if every member of the chain is accepted under them.
   - `pq_key_resolver(issuer, alg, kid)` returns the raw public key bytes of a key
     the verifier trusts for `issuer` (`pq_subject(pubkey)` of the envelope being
-    checked), or `None`. A resolver that cannot be called with three arguments
-    is refused with `TypeError`.
+    checked), or `None`. It raises `PQKeyNotEnrolledError` for a `kid` that is
+    none of the keys it holds for `issuer`, and `PQKeyIssuerError` for a key it
+    holds for another signer (the envelope is then rejected, `resolver-error`).
+    `pq_issuer_key_resolver({did_key: [multibase key, ...]})` builds one that does
+    all of this. A resolver that cannot be called with three arguments is refused
+    with `TypeError`.
   - `pq_binding_store` is the store of §7.7. It is looked up under
     `pq_subject(pubkey)`.
-  - `pq_trust_inline_pub=True` is the opt-in of §7.4.
+  - `pq_trust_inline_pub=True` is the opt-in of §7.4. Together with a resolver
+    it is accepted only when the resolver is marked issuer-aware: its attribute
+    `__sm_pq_issuer_aware__` is `True` (`PQ_ISSUER_AWARE_MARKER`, tested by
+    `is_issuer_aware`). `pq_issuer_key_resolver` marks the resolver it builds; a
+    resolver written by hand that raises `PQKeyNotEnrolledError` as required may
+    set the attribute itself. Any other combination raises `ValueError` when the
+    function is called, under every policy, before anything is examined. With no
+    resolver the opt-in is pure trust on first use.
   - `pq_pin_new=True` is the explicit request to pin of §7.7. It needs a store,
     and pins only a key the resolver or an existing pin vouches for unless
     `pq_trust_inline_pub=True` is also set.
