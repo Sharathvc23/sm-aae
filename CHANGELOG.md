@@ -8,11 +8,38 @@ All notable changes to this project are documented here. The format follows
 
 Optional post-quantum signatures. The envelope format is unchanged, and without
 the new arguments issuing is byte-for-byte what 0.1.0 produced. Every envelope
-that verified under 0.1.0 still verifies under the default policy, with one
-exception: an envelope whose `params` already used the reserved member name
-(see Changed). Two other changes are deliberate: `issue_envelope` refuses that
+that verified under 0.1.0 still verifies under the default policy, with these
+exceptions: an envelope whose `params` already used the reserved member name
+(see Changed), and, from the independent verification (see the first Fixed
+section), an envelope under a small-order or non-reduced Ed25519 key, one whose
+`issued_at` is not RFC 3339, and one that contains NaN or an infinity. Two other changes are deliberate: `issue_envelope` refuses that
 member in `params`, and `order_chain` requires a chain to be signed by one key
 (see Changed and Fixed).
+
+### Fixed (independent verification)
+
+- **Weak Ed25519 keys are refused.** `verify_envelope` / `verify_envelope_detailed`
+  (and so `order_chain`) reject an envelope whose `pubkey` is one of the 14
+  encodings of a point of small order, or is not reduced (y ≥ 2^255 − 19), at
+  stage `signature`, before `sig` is checked (`SPEC.md` §3.2). Under the
+  neutral-point key one constant signature, made with no private key, verified
+  every envelope, so anyone could produce a valid envelope, or a whole chain, for
+  any `agent_id`. New helper `ed25519_key_problem(public_key)`.
+- **`issued_at` is checked as RFC 3339** (`SPEC.md` §3.4), at issue and at
+  verification, by the new `is_rfc3339`. `datetime.fromisoformat` alone accepted
+  ISO 8601 forms RFC 3339 excludes (a bare date, week dates, the basic format, a
+  space for `T`, `+0530`, no offset at all) and its answer depended on the Python
+  version (`2026-01-01T00:00:00.Z` was accepted on 3.11 and 3.12 and refused on
+  3.13). An envelope issued by 0.1.0 with such a timestamp no longer verifies;
+  every timestamp written by `datetime.isoformat()` with a time zone is unaffected,
+  and lower-case `t` / `z`, which RFC 3339 allows, are now accepted.
+- **NaN and the infinities are refused.** They are not JSON, but were signed and
+  verified as the bare words `NaN` / `Infinity`. `canonical_bytes` and
+  `envelope_hash` now raise `ValueError` for them; `issue_envelope` refuses such
+  `params` and the verifiers reject such an envelope.
+- **`SPEC.md` §3.1 now states the serialization exactly** (code-point key order,
+  `\u` escapes for U+007F and every non-ASCII character, Python float `repr`), and
+  where it differs from RFC 8785. The bytes are those of 0.1.0; no vector changes.
 
 ### Added
 

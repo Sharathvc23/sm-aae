@@ -26,12 +26,15 @@ coordination.
 | `policy_id` | The policy entry that produced the verdict. |
 | `outcome` | `"authorized"` \| `"denied"` \| `"conditional"` — refusals are first-class. |
 | `prev_hash` | Hex SHA-256 of this agent's previous envelope, or `null` for the first. |
-| `issued_at` | RFC 3339 timestamp (caller-supplied). |
+| `issued_at` | RFC 3339 `date-time` (caller-supplied; `SPEC.md` §3.4). |
 | `sig` | Hex Ed25519 signature over the canonical envelope minus `sig`. |
 | `pubkey` | Hex of the issuer's raw 32-byte Ed25519 public key. |
 
 Canonicalization is sorted-key, compact-separator JSON over the envelope without
-`sig`. Everything is deterministic: identical inputs produce byte-identical
+`sig`, with every character outside printable ASCII escaped as `\uXXXX`
+(`SPEC.md` §3.1 gives the exact rules and where they differ from RFC 8785).
+A `pubkey` that is a small-order or non-reduced Ed25519 key is refused.
+Everything is deterministic: identical inputs produce byte-identical
 envelopes, and hostile input never raises out of the verifiers.
 
 An envelope can also carry a post-quantum signature next to the Ed25519 one. It
@@ -248,6 +251,8 @@ What to know before turning it on:
 | `pq_signing_input(envelope) -> bytes` | The exact bytes an ML-DSA key signs for a hybrid envelope. |
 | `pq_subject(pubkey) -> str` | The name a signer's ML-DSA key is pinned under. |
 | `pq_available() -> bool` | Whether the `pq` extra is installed. |
+| `ed25519_key_problem(public_key) -> str \| None` | Why a key cannot name a signer (small order, non-reduced, wrong length). |
+| `is_rfc3339(value) -> bool` | Whether a timestamp is the RFC 3339 `date-time` `issued_at` must be. |
 
 ## Where it fits
 

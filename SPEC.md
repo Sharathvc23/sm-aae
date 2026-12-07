@@ -58,7 +58,7 @@ An envelope is a JSON object with **exactly** these eight members:
 | `policy_id` | string | REQUIRED |
 | `outcome` | string, one of `authorized` \| `denied` \| `conditional` | REQUIRED |
 | `prev_hash` | string (64-char lowercase hex SHA-256) or `null` | REQUIRED; `null` only for an agent's first envelope |
-| `issued_at` | string, RFC 3339 timestamp | REQUIRED; supplied by the issuer, validated by parsing |
+| `issued_at` | string, RFC 3339 `date-time` (§3.4) | REQUIRED; supplied by the issuer, validated by parsing |
 | `sig` | string (128-char hex Ed25519 signature) | REQUIRED |
 | `pubkey` | string (64-char hex, raw 32-byte Ed25519 public key) | REQUIRED |
 
@@ -86,6 +86,32 @@ compact separators `","` and `":"` (no insignificant whitespace); UTF-8
 encoding. `params` values MUST be JSON-serializable. Implementations MUST produce
 byte-identical canonical bytes for equal envelopes.
 
+So that an independent implementation produces the same bytes, the serialization
+is exactly the following (it is what the reference implementation has produced
+since 0.1.0):
+
+- **Member order.** Object members are sorted by key, comparing keys as sequences
+  of Unicode code points. (RFC 8785 compares UTF-16 code units instead; the two
+  orders differ only when a key contains a character above U+FFFF.)
+- **Strings.** `"` and `\` are written `\"` and `\\`; backspace, form feed, line
+  feed, carriage return and tab are written `\b`, `\f`, `\n`, `\r`, `\t`; every
+  other character outside U+0020 to U+007E (the remaining control characters,
+  U+007F and every non-ASCII character) is written as `\u` and four lower-case hex
+  digits, a character above U+FFFF as its UTF-16 surrogate pair. `/` is not
+  escaped. The canonical bytes are therefore always ASCII. (RFC 8785 writes U+007F
+  and non-ASCII characters as raw UTF-8.)
+- **Numbers.** An integer is written in decimal, with `-` for a negative value and
+  no leading zeros, at any magnitude. A non-integer number is written as Python's
+  `repr` of the IEEE 754 double (for example `1.0`, `1e-07`, `1e+16`), which is
+  not the RFC 8785 form. NaN and the infinities are not JSON: an issuer MUST
+  refuse them and a verifier MUST reject an envelope that contains them.
+- `true`, `false` and `null` as written.
+
+For `params` that contain only strings in U+0020 to U+007E, integers of magnitude
+at most 2^53 − 1, booleans, null, and objects and arrays of these, the canonical
+bytes are identical to RFC 8785. An issuer that wants its envelopes verified by
+tools built on RFC 8785 keeps `params` within that set.
+
 ### 3.2 Signature
 
 `sig` is the Ed25519 signature ([RFC 8032]) over the canonical bytes (§3.1),
@@ -97,6 +123,12 @@ An envelope MAY carry post-quantum signatures in addition (§7). They do not
 replace `sig`, and they change nothing in this section: `sig` is computed and
 verified in the same way whether or not they are present.
 
+A verifier MUST reject an envelope whose `pubkey` is one of the 14 encodings of
+an edwards25519 point of small order (order 1, 2, 4 or 8) or whose y-coordinate is
+not reduced (y ≥ 2^255 − 19), before it checks `sig`. Under a small-order key one
+signature made without any private key verifies every envelope; a non-reduced key
+is a second spelling of another key.
+
 ### 3.3 Envelope hash and the chain
 
 The **envelope hash** is the lowercase-hex SHA-256 ([FIPS 180-4]) of the JSON
@@ -104,6 +136,16 @@ serialization of the **full** envelope (including `sig`) under the §3.1 key
 ordering and separators. A successor envelope's `prev_hash` MUST equal the
 envelope hash of the agent's immediately preceding envelope. Because the hash
 covers `sig`, the chain commits to the signed artifacts themselves.
+
+### 3.4 `issued_at`
+
+`issued_at` MUST be an RFC 3339 §5.6 `date-time`: `YYYY-MM-DD`, `T`, `hh:mm:ss`,
+an optional fraction of any number of digits, then `Z` or `+hh:mm` / `-hh:mm`
+(`T` and `Z` may be lower case). The date, time and offset MUST be valid. A leap
+second (`:60`) is refused, because it cannot be checked without a table of leap
+seconds. Other ISO 8601 forms (a date alone, week or ordinal dates, the basic
+format, a space for `T`, an offset without a colon, a missing offset) are not
+RFC 3339 and are rejected by issuers and verifiers alike.
 
 ## 4. Verification (normative)
 
