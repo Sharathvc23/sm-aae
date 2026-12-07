@@ -371,3 +371,108 @@ def test_trust_on_first_use_without_a_resolver_is_unchanged(
     assert pinned is not None and pinned.kid == kid_of(pq)
     later = verify_envelope_detailed(issue(sk, attacker), **kw)
     assert (later.ok, later.pq_reason) == (False, "binding-mismatch")
+
+
+# ── the low-level check carries the same guard ─────────────────────────────
+
+
+def _low_level_args(env: dict[str, Any]) -> tuple[Any, Any, str]:
+    """The container, ``canonical_for`` and subject the verifier hands to ``pq.check``."""
+    from sm_aae import pq as low
+    from sm_aae.envelope import _canonical_for
+
+    present, container = low.find_container(env)
+    assert present
+    return container, _canonical_for(env), low.pq_subject(str(env["pubkey"]))
+
+
+@pytest.mark.parametrize("switch", [True, 1, "yes"])
+@pytest.mark.parametrize("policy", ["classical", *NON_CLASSICAL_POLICIES])
+def test_the_low_level_check_refuses_an_unmarked_resolver(
+    sk: str, pq: Signer, attacker: Signer, policy: str, switch: Any
+) -> None:
+    """``pq.check`` called directly with the attacker's valid container (its own
+    ML-DSA key inline), a bare resolver and any truthy switch raises before
+    anything is examined. Before, ``pq-required`` accepted it by trust on first
+    use."""
+    from sm_aae import pq as low
+
+    container, canonical_for, subject = _low_level_args(issue(sk, attacker))
+    store = _store()
+
+    def bare(issuer: str, alg: str, kid: str) -> bytes | None:
+        return None
+
+    for resolver in (bare, bare_resolver_for(pq, signed_by=sk)):
+        with pytest.raises(ValueError, match=PQ_ISSUER_AWARE_MARKER) as raised:
+            low.check(
+                True,
+                container,
+                canonical_for,
+                policy=policy,
+                resolver=resolver,
+                binding_store=store,
+                subject=subject,
+                trust_inline_pub=switch,
+                pin_new=True,
+            )
+        assert "pq_issuer_key_resolver" in str(raised.value)
+    assert store.get(subject) is None
+
+
+def test_the_low_level_check_refusal_needs_no_extra_and_no_container() -> None:
+    from sm_aae import pq as low
+
+    def bare(issuer: str, alg: str, kid: str) -> bytes | None:
+        return None
+
+    with pytest.raises(ValueError, match=PQ_ISSUER_AWARE_MARKER):
+        low.check(
+            False,
+            None,
+            lambda stripped: b"",
+            policy="pq-required",
+            resolver=bare,
+            binding_store=None,
+            subject="did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK",
+            trust_inline_pub=1,
+        )
+
+
+def test_the_low_level_check_with_the_helper_never_trusts_the_attackers_key(
+    sk: str, pq: Signer, attacker: Signer
+) -> None:
+    from sm_aae import pq as low
+
+    container, canonical_for, subject = _low_level_args(issue(sk, attacker))
+    checked = low.check(
+        True,
+        container,
+        canonical_for,
+        policy="pq-required",
+        resolver=resolver_for(pq, signed_by=sk),
+        binding_store=None,
+        subject=subject,
+        trust_inline_pub=True,
+    )
+    assert not checked.accepted
+    assert (checked.status, checked.reason) == ("not-checked", "key-untrusted")
+
+
+def test_the_low_level_check_without_a_resolver_is_still_trust_on_first_use(
+    sk: str, pq: Signer
+) -> None:
+    from sm_aae import pq as low
+
+    container, canonical_for, subject = _low_level_args(issue(sk, pq))
+    checked = low.check(
+        True,
+        container,
+        canonical_for,
+        policy="pq-required",
+        resolver=None,
+        binding_store=None,
+        subject=subject,
+        trust_inline_pub=True,
+    )
+    assert checked.accepted and checked.key_source == "inline"

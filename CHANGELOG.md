@@ -4,7 +4,7 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
-## [0.2.0] — 2026-12-06
+## [0.2.0] — Unreleased
 
 Optional post-quantum signatures. The envelope format is unchanged, and without
 the new arguments issuing is byte-for-byte what 0.1.0 produced. Every envelope
@@ -94,6 +94,9 @@ member in `params`, and `order_chain` requires a chain to be signed by one key
   `is_issuer_aware`); `pq_issuer_key_resolver` marks its resolver, and any other
   combination raises `ValueError`. With no resolver the switch is pure trust on
   first use. No stored vector or vector configuration changes for this.
+  The low-level `sm_aae.pq.check` carries the same guard (`pq.require_issuer_aware`,
+  which the verifier also calls), and any truthy `trust_inline_pub` counts as the
+  opt-in there.
 - `pq_signing_input(envelope)`, `pq_subject(pubkey)` (the `did:key` a signer's
   key is pinned under), `pq_available()`, `PQUnavailableError`,
   `pq_issuer_key_resolver`, `PQKeyNotEnrolledError`, `PQKeyIssuerError`,

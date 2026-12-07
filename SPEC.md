@@ -780,6 +780,17 @@ In the reference library the extension needs the optional `pq` dependency
     set the attribute itself. Any other combination raises `ValueError` when the
     function is called, under every policy, before anything is examined. With no
     resolver the opt-in is pure trust on first use.
+    The low-level check (`sm_aae.pq.check`) applies the same guard and treats
+    any truthy value of the switch as the opt-in. The marker is a promise about
+    behaviour that travels with the function object: `functools.partial`, a
+    lambda and a bound method that wrap a marked resolver do not carry it, so the
+    call raises; `functools.wraps`, `update_wrapper` and `lru_cache` copy it, so a
+    wrapper built that way must keep the contract (never swallow
+    `PQKeyNotEnrolledError`, never return `None` for a signer it holds keys for)
+    or must not keep the marker. For an unknown `kid` of an enrolled signer the
+    reference resolver raises `PQKeyNotEnrolledError`, so under `auto` the
+    envelope is accepted on its Ed25519 signature as `not-checked` /
+    `key-untrusted`, and under `pq-required` it is rejected.
   - `pq_pin_new=True` is the explicit request to pin of §7.7. It needs a store,
     and pins only a key the resolver or an existing pin vouches for unless
     `pq_trust_inline_pub=True` is also set.

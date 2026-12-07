@@ -193,6 +193,22 @@ def is_issuer_aware(resolver: object) -> bool:
         return False
 
 
+def require_issuer_aware(trust_inline_pub: Any, resolver: Any) -> None:
+    """Raise ``ValueError`` when trust on first use is asked for together with a
+    resolver that is not marked issuer-aware (:func:`is_issuer_aware`).
+
+    Any truthy ``trust_inline_pub`` counts as asking for it, so a non-``bool``
+    switch that reaches a lower layer cannot slip past this guard. With no
+    resolver the switch is pure trust on first use and is not refused here."""
+    if trust_inline_pub and resolver is not None and not is_issuer_aware(resolver):
+        raise ValueError(
+            "pq_trust_inline_pub=True with a pq_key_resolver needs an issuer-aware "
+            "resolver: build it with pq_issuer_key_resolver(...), or set "
+            f"{PQ_ISSUER_AWARE_MARKER} = True on a resolver that raises "
+            "PQKeyNotEnrolledError for an unknown kid of a signer it holds keys for"
+        )
+
+
 @dataclass(frozen=True)
 class PQCheck:
     """What the container establishes for an envelope whose Ed25519 signature verified."""
@@ -522,7 +538,12 @@ def check(
     missing, a container is not examined at all: ``auto`` accepts on the Ed25519
     signature and says so (``not-checked`` / ``backend-unavailable``) unless the
     signer is pinned; ``pq-required`` rejects.
+
+    Raises ``ValueError`` when ``trust_inline_pub`` is truthy and ``resolver`` is
+    not marked issuer-aware (:func:`require_issuer_aware`), under every policy and
+    before anything is examined, as :func:`verify_envelope` does.
     """
+    require_issuer_aware(trust_inline_pub, resolver)
     if policy == "classical":
         return PQCheck(
             True,

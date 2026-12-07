@@ -418,13 +418,7 @@ def _check_pq_args(
             raise TypeError(f"{shape}; this one cannot be called that way: {exc}") from exc
         except ValueError:
             pass  # no introspectable signature (some builtins): it is called as documented
-        if pq_trust_inline_pub and not _pq.is_issuer_aware(pq_key_resolver):
-            raise ValueError(
-                "pq_trust_inline_pub=True with a pq_key_resolver needs an issuer-aware "
-                "resolver: build it with pq_issuer_key_resolver(...), or set "
-                f"{_pq.PQ_ISSUER_AWARE_MARKER} = True on a resolver that raises "
-                "PQKeyNotEnrolledError for an unknown kid of a signer it holds keys for"
-            )
+        _pq.require_issuer_aware(pq_trust_inline_pub, pq_key_resolver)
     if pq_binding_store is not None and not (
         callable(getattr(pq_binding_store, "get", None))
         and callable(getattr(pq_binding_store, "pin", None))

@@ -205,7 +205,17 @@ What to know before turning it on:
   Together with a resolver it is accepted only when the resolver is marked
   issuer-aware (`__sm_pq_issuer_aware__ = True`): `pq_issuer_key_resolver` marks
   its resolver, a hand-written one that raises `PQKeyNotEnrolledError` may set
-  the attribute, and any other resolver makes the call raise `ValueError`.
+  the attribute, and any other resolver makes the call raise `ValueError`. The
+  low-level `sm_aae.pq.check` applies the same guard, and treats any truthy
+  switch as asking for trust on first use. The marker is a promise about
+  behaviour. `functools.partial`, a lambda and a bound method that wrap a marked
+  resolver drop the marker, so the call then raises. `functools.wraps` /
+  `update_wrapper` and `functools.lru_cache` copy it, so such a wrapper must keep
+  the contract: never swallow `PQKeyNotEnrolledError`, and never return `None`
+  for a signer the resolver holds keys for. Asked about an unknown `kid` of an
+  enrolled signer, the helper's resolver raises `PQKeyNotEnrolledError`: under
+  `auto` the envelope is then accepted on its Ed25519 signature as
+  `not-checked` / `key-untrusted`; under `pq-required` it is rejected.
 - **Do not enrol signers by trust on first use if they may have issued envelopes
   with 0.1.0.** 0.1.0 signed whatever `params` held, so in an envelope it issued
   from a requester's `params`, the requester may have placed a container signed
