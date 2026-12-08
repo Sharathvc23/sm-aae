@@ -572,6 +572,15 @@ def check(
         return PQCheck(
             False, True, PQ_FAILED, "malformed-container", "container must be a JSON object"
         )
+    # SPEC §3.1 decides integer or float by how a number is written, so a container
+    # whose ``v`` is written ``1.0`` is not version 1 here, whatever the hybrid
+    # profile library makes of it.
+    if present and isinstance(container, Mapping):
+        version = container.get("v")
+        if type(version) is not int or version != 1:
+            return PQCheck(
+                False, True, PQ_FAILED, "malformed-container", "container 'v' must be the integer 1"
+            )
     # Pins are always staged, so a pin resting on a key only the envelope carries
     # can be withdrawn before it is written. The post-quantum check is the last
     # check of a verification, so the stage is committed here, once accepted.
