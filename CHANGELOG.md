@@ -4,7 +4,19 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
-## [0.2.0] — Unreleased
+## [0.2.1] — Unreleased
+
+### Fixed
+
+- **A container whose `v` is written `1.0` is malformed again.** SPEC §3.1 decides
+  integer or float by how a number is written, so `1.0` is not the integer `1`.
+  The check had been left to the hybrid profile library, which from its release
+  0.3.2 reads `1.0` as `1`. Under the `auto` policy such a container was then
+  reported as not checked instead of malformed. The classical signature was
+  still required either way. The check is now made here, before the container is
+  handed on.
+
+## [0.2.0] — 2026-12-07
 
 Optional post-quantum signatures. The envelope format is unchanged, and without
 the new arguments issuing is byte-for-byte what 0.1.0 produced. Every envelope
