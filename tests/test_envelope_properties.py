@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Hypothesis property battery for the envelope + chain invariants."""
+"""Property-based test battery for the envelope + chain invariants."""
 
 from __future__ import annotations
 

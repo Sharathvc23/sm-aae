@@ -6,7 +6,7 @@ tamper.
 ## 1. Install
 
 ```bash
-pip install sm-aae          # runtime: cryptography only
+pip install sm-aae          # one runtime dependency
 pip install 'sm-aae[pq]'    # optional: post-quantum signatures (section 6)
 # or, from a clone:
 pip install -e ".[dev]"

@@ -10,7 +10,7 @@ use them verbatim and identically in every repo.** The source of truth for `ARP`
 | Acronym | Expansion | What it is |
 | --- | --- | --- |
 | **ARP** | Agency Receipt Protocol | The signed receipt envelope — *what an agent did*. |
-| **VRP** | Verifiable Receipts Profile | Composes ARP receipts into a Receipts Ledger + commitment (`behavioral_merkle_root`) + the corroborated `nanda-rep/0.2` scoring (`sm_arp.vrp`). |
+| **VRP** | Verifiable Receipts Profile | Composes ARP receipts into a Receipts Ledger + commitment (`behavioral_merkle_root`) + the corroborated reputation scoring (`sm_arp.vrp`). |
 | **PARC** | Portable Agent Reputation Credential | A signed W3C Verifiable Credential over a VRP facet, plus the admission gate. |
 | **DAT** | Delegated Authority Token | The companion to ARP — *what an agent was allowed to do* (a sketch in ARP v0.1, normative in v0.2). |
 | **AAE** | Attested Action Envelope | The signed, per-agent-chained record of a pre-action authorization verdict — *what an agent may do, and the refusals* (this repo). |

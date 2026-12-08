@@ -47,7 +47,7 @@ is optional and adds no field: see
 pip install sm-aae
 ```
 
-Runtime dependency: [`cryptography`](https://pypi.org/project/cryptography/) only.
+Runtime dependency: one cryptography library, declared in `pyproject.toml`.
 The optional `pq` extra (`pip install 'sm-aae[pq]'`) adds post-quantum signatures.
 
 ## Use
@@ -263,7 +263,7 @@ evidence tools:
 - [**sm-parc**](https://github.com/Sharathvc23/sm-parc) — portable reputation over those receipts.
 - **sm-aae** (this) — *what an agent may do*, and the refusals.
 
-It complements NANDA's static agent facts (claims about *who an agent is*) with a
+It complements static agent facts (claims about *who an agent is*) with a
 dynamic, signed record of *a decision taken about an agent's action at a moment
 in time*. See [`SPEC.md`](SPEC.md) for the normative wire format,
 [`WHITEPAPER.md`](WHITEPAPER.md) for the argument, and
