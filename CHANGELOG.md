@@ -221,4 +221,4 @@ Initial release.
   forks, foreign-chain splices, duplicates, and multiple/zero genesis.
 - First-class `denied` verdicts (a refusal is a signed receipt, not an absence).
 - `SPEC.md` (normative wire format), `WHITEPAPER.md`, `THREATMODEL.md`.
-- Example-based tests, a Hypothesis property battery, 100% line coverage.
+- Example-based tests, a property-based test battery, 100% line coverage.
