@@ -14,7 +14,8 @@ All notable changes to this project are documented here. The format follows
   nonce}`. New: `EVIDENCE_PARAMS_KEY`, `EvidenceRef`, `EvidenceCheck`,
   `issue_envelope(..., evidence=)`, `verify_evidence`, `evidence_ref`,
   `evidence_problem`, `evidence_digest`, `canonical_document` and
-  `load_document` (parses a received document, refusing duplicate member names).
+  `load_document` (parses a received document, refusing duplicate member
+  names, `NaN` and the infinities).
 - `verify_evidence` passes only when the envelope verifies, the reference is
   well formed, the document's digest matches, and the audience and nonce equal
   the values the caller expects. It reports every failure, and never raises on
@@ -28,8 +29,10 @@ All notable changes to this project are documented here. The format follows
   with or without `evidence`, as it already does for the post-quantum container.
   Both checks now compare keys with `str.__eq__`, as `strip_reserved` does: a
   `str` subclass that lies about its hash could slip a reserved member past the
-  old `name in params` test and have it signed. This also fixes the check for
-  the post-quantum container.
+  old `name in params` test and have it signed. A `dict` subclass for `params`
+  is checked and signed as a plain copy, since it could hide a key from its own
+  iteration while `json.dumps` still writes it. These also fix the check for the
+  post-quantum container. A plain `dict` is used as given, as before.
 - `strip_reserved` removes both reserved members.
 - `SPEC.md` is v0.3: §8 is new, and References is now §9. §3 and §4 are
   unchanged, and the vectors are unchanged. An envelope that uses the extension
