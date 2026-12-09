@@ -505,3 +505,17 @@ def test_load_document_refuses_constants_and_non_text() -> None:
         with pytest.raises(TypeError):
             load_document(bad)  # type: ignore[arg-type]
     assert load_document('{"a": 1}'.encode("utf-16")) == {"a": 1}
+
+
+def test_the_digest_matches_the_shared_known_answer() -> None:
+    # The same document and bytes are pinned in sm-locp's verdict tests, so the
+    # two libraries agree on what an envelope commits to.
+    document = {
+        "type": "locp-verdict/1",
+        "outcome": "COMPLIANT",
+        "nested": {"b": [1, 2.5, None], "a": "é"},
+    }
+    expected = hashlib.sha256(
+        b'{"nested":{"a":"\\u00e9","b":[1,2.5,null]},"outcome":"COMPLIANT","type":"locp-verdict/1"}'
+    ).hexdigest()
+    assert evidence_digest(document) == "sha256:" + expected
