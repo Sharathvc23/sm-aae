@@ -276,6 +276,16 @@ def strip_reserved(params: Mapping[str, Any]) -> tuple[dict[str, Any], bool]:
     return clean, removed
 
 
+def _has_key(params: dict[Any, Any], name: str) -> bool:
+    """Whether ``params`` has a key equal to ``name``, by ``str.__eq__``.
+
+    Not ``name in params``: that looks the key up by its hash, and a ``str``
+    subclass can lie about its hash, so a reserved member could slip past the
+    refusal and be signed. Same comparison as :func:`strip_reserved`.
+    """
+    return any(isinstance(key, str) and str.__eq__(key, name) is True for key in params)
+
+
 def _non_string_key(value: object) -> str | None:
     """The ``repr`` of an object key in ``value`` (searched through dicts, lists
     and tuples, at any depth) that is not a ``str``, or ``None`` when every key is
@@ -375,7 +385,7 @@ def issue_envelope(
         # ``TypeError`` from the sort instead of this ``ValueError``.
         msg = f"params keys must be strings at every level, got {bad_key}"
         raise ValueError(msg)
-    if isinstance(params, dict) and PQ_PARAMS_KEY in params:
+    if isinstance(params, dict) and _has_key(params, PQ_PARAMS_KEY):
         # The member is reserved for the container this function builds. Caller
         # data under that name would be signed as if it were a container.
         msg = (
@@ -383,7 +393,7 @@ def issue_envelope(
             "post-quantum signatures are added with pq_signer"
         )
         raise ValueError(msg)
-    if isinstance(params, dict) and EVIDENCE_PARAMS_KEY in params:
+    if isinstance(params, dict) and _has_key(params, EVIDENCE_PARAMS_KEY):
         msg = (
             f"params must not contain the reserved member {EVIDENCE_PARAMS_KEY!r}; "
             "an evidence reference is added with evidence"

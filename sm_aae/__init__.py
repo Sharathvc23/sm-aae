@@ -57,6 +57,7 @@ from sm_aae.evidence import (
     evidence_digest,
     evidence_problem,
     evidence_ref,
+    load_document,
     verify_evidence,
 )
 from sm_aae.pq import (
@@ -114,6 +115,7 @@ __all__ = [
     "is_issuer_aware",
     "is_rfc3339",
     "issue_envelope",
+    "load_document",
     "order_chain",
     "pq_available",
     "pq_issuer_key_resolver",

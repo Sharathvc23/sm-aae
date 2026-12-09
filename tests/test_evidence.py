@@ -340,3 +340,136 @@ def test_the_happy_path(sk: str) -> None:
     assert check.ref == _ref()
     assert evidence_ref(env) == _ref()
     assert evidence_problem(env) is None
+
+
+# --- hostile input found in review ----------------------------------------------
+
+
+def test_a_lone_surrogate_is_refused_and_never_raises(sk: str) -> None:
+    with pytest.raises(ValueError, match="surrogate"):
+        _ref(audience="\ud800x")
+    # signed by an attacker's own key, after a JSON round trip
+    env = _with_member(sk, {**GOOD, "audience": "\ud800x"})
+    check = verify_evidence(env, DOC, audience=AUD, nonce=NONCE)
+    assert not check.ok
+    good = issue(sk, evidence=_ref())
+    assert not verify_evidence(good, DOC, audience="\udc00", nonce=NONCE).ok
+    assert not verify_evidence(good, DOC, audience=AUD, nonce=NONCE, type="\udc00").ok
+    with pytest.raises(ValueError, match="surrogate"):
+        evidence_digest({"k": "\ud800"})
+    with pytest.raises(ValueError, match="surrogate"):
+        evidence_digest({"\ud800": 1})
+
+
+def test_a_cyclic_document_is_refused(sk: str) -> None:
+    looped: dict[str, Any] = {}
+    looped["a"] = looped
+    listed: list[Any] = []
+    listed.append(listed)
+    for document in (looped, {"x": listed}):
+        with pytest.raises(ValueError, match=r"[Cc]ircular"):
+            evidence_digest(document)
+        assert not verify_evidence(
+            issue(sk, evidence=_ref()), document, audience=AUD, nonce=NONCE
+        ).ok
+
+
+def test_a_shared_but_acyclic_value_is_fine() -> None:
+    shared = {"v": 1}
+    assert evidence_digest({"a": shared, "b": shared}) == evidence_digest(
+        {"a": {"v": 1}, "b": {"v": 1}}
+    )
+
+
+def test_a_very_deep_document_is_reported_not_raised(sk: str) -> None:
+    deep: dict[str, Any] = {}
+    node = deep
+    for _ in range(100_000):
+        node["a"] = {}
+        node = node["a"]
+    with pytest.raises(ValueError, match="deeply"):
+        evidence_digest(deep)
+    assert not verify_evidence(issue(sk, evidence=_ref()), deep, audience=AUD, nonce=NONCE).ok
+
+
+class _HashLiar(str):
+    def __hash__(self) -> int:
+        return 1
+
+
+class _Liar(str):
+    def encode(self, *args: Any, **kwargs: Any) -> bytes:
+        return b"someone-else"
+
+    def __eq__(self, other: object) -> bool:
+        return True
+
+    def __ne__(self, other: object) -> bool:
+        return False
+
+    __hash__ = str.__hash__
+
+
+@pytest.mark.parametrize("name", [EVIDENCE_PARAMS_KEY, PQ_PARAMS_KEY])
+def test_a_key_that_lies_about_its_hash_is_still_refused(sk: str, name: str) -> None:
+    with pytest.raises(ValueError, match="reserved member"):
+        issue(sk, params={_HashLiar(name): GOOD})
+
+
+def test_a_str_subclass_in_the_reference_is_refused(sk: str) -> None:
+    env = issue(sk, evidence=_ref())
+    member = env["action"]["params"][EVIDENCE_PARAMS_KEY]
+    member["audience"] = _Liar(member["audience"])
+    member["type"] = _Liar(member["type"])
+    check = verify_evidence(env, DOC, audience="someone-else", nonce=NONCE, type="other/1")
+    assert not check.ok
+    assert evidence_ref(env) is None
+
+
+def test_a_str_subclass_as_the_expected_value_never_matches(sk: str) -> None:
+    env = issue(sk, evidence=_ref())
+    assert not verify_evidence(env, DOC, audience=_Liar("x"), nonce=NONCE).ok
+
+
+class _TwoFaced(dict):  # type: ignore[type-arg]
+    def __getitem__(self, key: Any) -> Any:
+        return "deny"
+
+
+@pytest.mark.parametrize(
+    "document",
+    [_TwoFaced(DOC), {"inputs": _TwoFaced({"a": 1})}, {"x": (1, 2)}, {"x": _Liar("y")}, {"x": {1}}],
+)
+def test_anything_but_plain_json_types_is_refused(sk: str, document: Any) -> None:
+    with pytest.raises(TypeError):
+        evidence_digest(document)
+    assert not verify_evidence(issue(sk, evidence=_ref()), document, audience=AUD, nonce=NONCE).ok
+
+
+def test_a_huge_integer_is_reported_not_raised(sk: str) -> None:
+    huge = {"x": 10**5000} if hasattr(__import__("sys"), "set_int_max_str_digits") else {}
+    if not huge:
+        pytest.skip("this Python has no integer string limit")
+    assert not verify_evidence(issue(sk, evidence=_ref()), huge, audience=AUD, nonce=NONCE).ok
+
+
+def test_unicode_is_compared_without_normalization(sk: str) -> None:
+    composed, decomposed = "café-party", "café-party"
+    env = issue(sk, evidence=_ref(audience=composed))
+    assert verify_evidence(env, DOC, audience=composed, nonce=NONCE).ok
+    assert not verify_evidence(env, DOC, audience=decomposed, nonce=NONCE).ok
+
+
+def test_load_document_refuses_duplicate_names() -> None:
+    from sm_aae import load_document
+
+    assert load_document('{"a": 1, "b": {"c": 2}}') == {"a": 1, "b": {"c": 2}}
+    assert load_document(b'{"a": 1}') == {"a": 1}
+    for text in ('{"a": 1, "a": 2}', '{"x": {"a": 1, "a": 1}}', '[{"a": 1, "a": 2}]'):
+        with pytest.raises(ValueError, match="duplicate"):
+            load_document(text)
+    for text in ("[1]", "1", "null", "not json"):
+        with pytest.raises(ValueError):
+            load_document(text)
+    with pytest.raises(ValueError, match="deeply"):
+        load_document('{"a":' * 100_000 + "1" + "}" * 100_000)

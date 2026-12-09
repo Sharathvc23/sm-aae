@@ -22,13 +22,14 @@ verifies, commits to exactly this document, and answers this audience and nonce.
 
 from __future__ import annotations
 
+import builtins
 import hashlib
 import hmac
 import json
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, cast
 
 #: The reserved ``action.params`` member that carries an evidence reference.
 EVIDENCE_PARAMS_KEY = "stellarminds.ai.evidence"
@@ -41,12 +42,13 @@ _NONCE_MIN, _NONCE_MAX = 16, 256
 
 
 def _text_problem(name: str, value: object, low: int, high: int) -> str | None:
-    if not isinstance(value, str):
+    # ``type(...) is str``: a subclass can override ``encode`` or ``__eq__``.
+    if type(value) is not str:
         return f"{name} must be a string"
     if not low <= len(value) <= high:
         return f"{name} must be {low} to {high} characters"
-    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value):
-        return f"{name} must not contain control characters"
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F or 0xD800 <= ord(ch) <= 0xDFFF for ch in value):
+        return f"{name} must not contain control characters or lone surrogates"
     return None
 
 
@@ -87,18 +89,18 @@ class EvidenceRef:
 
 
 def _ref_problem(member: object) -> str | None:
-    if not isinstance(member, dict):
+    if type(member) is not dict or not all(type(key) is str for key in member):
         return "the evidence member must be an object"
     if frozenset(member) != _EVIDENCE_FIELDS:
         return f"the evidence member must have exactly the members {sorted(_EVIDENCE_FIELDS)}"
     kind = member["type"]
-    if not isinstance(kind, str) or not _TYPE.fullmatch(kind):
+    if type(kind) is not str or not _TYPE.fullmatch(kind):
         return (
             "type must be 1 to 64 characters of letters, digits, '.', '-' and '/', "
             "starting with a letter or digit"
         )
     digest = member["digest"]
-    if not isinstance(digest, str) or not _DIGEST.fullmatch(digest):
+    if type(digest) is not str or not _DIGEST.fullmatch(digest):
         return "digest must be 'sha256:' and 64 lower-case hex digits"
     return _text_problem("audience", member["audience"], 1, _AUDIENCE_MAX) or _text_problem(
         "nonce", member["nonce"], _NONCE_MIN, _NONCE_MAX
@@ -106,36 +108,99 @@ def _ref_problem(member: object) -> str | None:
 
 
 def _same_text(actual: str, expected: object) -> bool:
-    """Constant-time equality of two strings; ``False`` when ``expected`` is not one."""
-    if not isinstance(expected, str):
+    """Constant-time equality of two exact strings, code point by code point
+    (no Unicode normalization); ``False`` when either is not one. Never raises:
+    ``surrogatepass`` encodes a lone surrogate instead of failing."""
+    if type(expected) is not str or type(actual) is not str:
         return False
-    return hmac.compare_digest(actual.encode("utf-8"), expected.encode("utf-8"))
+    return hmac.compare_digest(
+        actual.encode("utf-8", "surrogatepass"), expected.encode("utf-8", "surrogatepass")
+    )
 
 
 def canonical_document(document: Mapping[str, Any]) -> bytes:
     """The canonical bytes of an evidence document: sorted-key compact JSON,
     ASCII-escaped, as for the envelope itself (``SPEC.md`` §3.1).
 
-    Raises ``ValueError`` for a value JSON cannot hold (NaN, the infinities) and
-    ``TypeError`` for a non-string object key or a value that is not JSON.
+    The document must be built of the plain JSON types only, exactly: ``dict``
+    with ``str`` keys, ``list``, ``str``, ``int``, ``float``, ``bool`` and
+    ``None``. A subclass can serialize one value and answer another when read,
+    so the document hashed would not be the document used.
+
+    Raises ``TypeError`` for any other type or a non-string key, and
+    ``ValueError`` for NaN, an infinity, a cycle, a lone surrogate, nesting too
+    deep to serialize, or an integer too long to write.
     """
-    _check_keys(document)
-    return json.dumps(document, sort_keys=True, separators=(",", ":"), allow_nan=False).encode(
-        "utf-8"
-    )
+    _check_types(document)
+    try:
+        text = json.dumps(document, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    except RecursionError as exc:
+        raise ValueError("the evidence document is nested too deeply") from exc
+    return text.encode("utf-8")
 
 
-def _check_keys(value: object) -> None:
+_SCALARS = (str, int, float, bool, type(None))
+
+
+def _check_types(value: object) -> None:
+    """Refuse anything but the plain JSON types. Iterative, so a deep document
+    cannot exhaust the recursion limit, and once per container, so a cycle ends
+    here and is reported by ``json.dumps``."""
     stack: list[object] = [value]
+    seen: set[int] = set()
     while stack:
         item = stack.pop()
-        if isinstance(item, Mapping):
+        if type(item) is dict:
+            if id(item) in seen:
+                continue  # checked already; json.dumps reports a true cycle
+            seen.add(id(item))
             for key, member in item.items():
-                if not isinstance(key, str):
+                if type(key) is not str:
                     raise TypeError(f"evidence document keys must be strings, got {key!r}")
+                _check_text(key)
                 stack.append(member)
-        elif isinstance(item, list | tuple):
+        elif type(item) is list:
+            if id(item) in seen:
+                continue
+            seen.add(id(item))
             stack.extend(item)
+        elif type(item) is str:
+            _check_text(item)
+        elif type(item) not in _SCALARS:
+            name = type(item).__name__
+            raise TypeError(f"evidence documents hold only plain JSON types, got {name}")
+
+
+def _check_text(text: str) -> None:
+    if any(0xD800 <= ord(ch) <= 0xDFFF for ch in text):
+        raise ValueError("the evidence document contains a lone surrogate")
+
+
+def load_document(data: str | bytes) -> dict[str, Any]:
+    """Parse an evidence document received as JSON text, refusing duplicate
+    member names at any depth (``SPEC.md`` §8.2).
+
+    ``json.loads`` keeps the last of two duplicates and another reader may keep
+    the first, so a document with duplicates could be hashed by one verifier and
+    read differently by another. Raises ``ValueError`` for duplicates, for text
+    that is not JSON, and for a top level that is not an object.
+    """
+
+    def pairs(items: list[tuple[str, Any]]) -> dict[str, Any]:
+        result: dict[str, Any] = {}
+        for key, value in items:
+            if key in result:
+                raise ValueError(f"duplicate member name {key!r}")
+            result[key] = value
+        return result
+
+    try:
+        document = json.loads(data, object_pairs_hook=pairs)
+    except RecursionError as exc:
+        raise ValueError("the evidence document is nested too deeply") from exc
+    if type(document) is not dict:
+        raise ValueError("an evidence document is a JSON object")
+    return document
 
 
 def evidence_digest(document: Mapping[str, Any]) -> str:
@@ -213,13 +278,13 @@ def verify_evidence(
         return EvidenceCheck(False, tuple(reasons))
     ref = evidence_ref(envelope)
     assert ref is not None
-    if type is not None and ref.type != type:
+    if type is not None and not _same_text(ref.type, type):
         reasons.append(f"evidence type is {ref.type!r}, expected {type!r}")
-    if not isinstance(document, Mapping):
-        reasons.append("the evidence document must be a JSON object")
+    if builtins.type(document) is not dict:  # ``type`` is the parameter here
+        reasons.append("the evidence document must be a JSON object (a plain dict)")
     else:
         try:
-            digest = evidence_digest(document)
+            digest = evidence_digest(cast("dict[str, Any]", document))
         except (TypeError, ValueError) as exc:
             reasons.append(f"the evidence document is not JSON: {exc}")
         else:
@@ -240,5 +305,6 @@ __all__ = [
     "evidence_digest",
     "evidence_problem",
     "evidence_ref",
+    "load_document",
     "verify_evidence",
 ]

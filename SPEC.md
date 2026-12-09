@@ -903,7 +903,20 @@ members, all strings.
 
 The document is a JSON object. Its canonical bytes are produced as in §3.1:
 members sorted by key, no insignificant whitespace, non-ASCII escaped, and no
-value JSON cannot hold. Every object key at every depth is a string.
+value JSON cannot hold. In addition:
+
+- every string, and every object key, is a sequence of Unicode scalar values:
+  a lone surrogate (`\ud800` to `\udfff` unpaired) is refused;
+- no object has two members with the same name. JSON readers disagree on which
+  of two duplicates they keep, so two verifiers could hash or read different
+  values from the same bytes. A verifier MUST refuse a document or a reference
+  with duplicate member names (the reference library parses with
+  `load_document`, which does);
+- integers SHOULD stay within ±(2^53 − 1), which every JSON reader holds
+  exactly. An implementation MAY refuse a document with a larger integer; it
+  MUST NOT accept one it cannot write back exactly.
+
+The four strings of the reference follow the same rule on surrogates.
 
 An issuer adds the reference itself, before signing, from a document it holds.
 It MUST NOT sign a reference taken from caller-supplied `params` (§3). With
@@ -925,7 +938,8 @@ of these hold:
 3. `type` is the kind of document the party expects, when it expects one;
 4. `digest` is the SHA-256 of the document's canonical bytes;
 5. `audience` and `nonce` equal the values the party expects. The party uses
-   its own values, never ones read from the envelope.
+   its own values, never ones read from the envelope. Strings are equal when
+   they hold the same code points; no Unicode normalization is applied.
 
 Passing these checks shows that the holder of the signing key issued this
 outcome, for this request, on the basis of this document. It does not show that
