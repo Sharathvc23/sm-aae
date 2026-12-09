@@ -4,7 +4,31 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
-## [0.2.1] — Unreleased
+## [0.3.0] — Unreleased
+
+### Added
+
+- **Evidence references (SPEC §8).** An envelope can commit to the document
+  behind its outcome, and to the request it answers, through a second reserved
+  member of `params`, `stellarminds.ai.evidence`: `{type, digest, audience,
+  nonce}`. New: `EVIDENCE_PARAMS_KEY`, `EvidenceRef`, `EvidenceCheck`,
+  `issue_envelope(..., evidence=)`, `verify_evidence`, `evidence_ref`,
+  `evidence_problem`, `evidence_digest` and `canonical_document`.
+- `verify_evidence` passes only when the envelope verifies, the reference is
+  well formed, the document's digest matches, and the audience and nonce equal
+  the values the caller expects. It reports every failure, and never raises on
+  bad input.
+
+### Changed
+
+- `issue_envelope` refuses caller `params` that contain the new reserved member,
+  with or without `evidence`, as it already does for the post-quantum container.
+- `strip_reserved` removes both reserved members.
+- `SPEC.md` is v0.3: §8 is new, and References is now §9. §3 and §4 are
+  unchanged, and the vectors are unchanged. An envelope that uses the extension
+  verifies under 0.2.x.
+
+## [0.2.1] — 2026-12-08
 
 ### Fixed
 

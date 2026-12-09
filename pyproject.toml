@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "sm-aae"
-version = "0.2.1"
+version = "0.3.0"
 description = "Attested Action Envelope — a signed, per-agent-chained record of a pre-action authorization verdict"
 readme = "README.md"
 license = "MIT"

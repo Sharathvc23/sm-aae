@@ -1,12 +1,13 @@
 # AAE — Attested Action Envelope — Working Draft
 
-**Version:** v0.2 · **Status:** working draft, documents the format the reference
+**Version:** v0.3 · **Status:** working draft, documents the format the reference
 implementation (`sm-aae`) produces and verifies. Offered for review; not a
 normative standard.
 
-v0.2 adds one optional extension, post-quantum signatures (§7). The envelope
-format of v0.1 is unchanged: every v0.1 envelope is a v0.2 envelope, and an
-envelope that uses the extension is still a valid v0.1 envelope (§6).
+v0.2 added one optional extension, post-quantum signatures (§7), and v0.3 adds
+another, evidence references (§8). The envelope format of v0.1 is unchanged:
+every v0.1 envelope is a v0.3 envelope, and an envelope that uses either
+extension is still a valid v0.1 envelope (§6).
 
 > The key words MUST, MUST NOT, REQUIRED, SHOULD, SHOULD NOT, MAY are to be
 > interpreted as in [RFC 2119] when in all capitals.
@@ -67,13 +68,13 @@ or an `outcome` outside the closed set is **not** an envelope and MUST fail
 verification.
 
 `params` is the one open object of the envelope: its members are chosen by the
-issuer. One member name in it is reserved, `stellarminds.ai.hybrid_signatures`
-(§7). An issuer MUST NOT use that name for anything else, and MUST refuse
-caller-supplied `params` that contain it, whether or not the issuer is adding
-post-quantum signatures: the only value it may sign under that name is a
-container it built itself (§7.3). `params` often describes what a requester
-asked for, so an issuer that copies a requester's `params` removes that member
-first and then issues its decision as usual. A requester that sends the member
+issuer. Two member names in it are reserved: `stellarminds.ai.hybrid_signatures`
+(§7) and `stellarminds.ai.evidence` (§8). An issuer MUST NOT use either name for
+anything else, and MUST refuse caller-supplied `params` that contain one, whether
+or not the issuer is adding that extension: the only value it may sign under
+such a name is one it built itself (§7.3, §8.2). `params` often describes what a requester
+asked for, so an issuer that copies a requester's `params` removes those members
+first and then issues its decision as usual. A requester that sends a reserved member
 MUST NOT be able to stop its own denial from being recorded: removing the member
 and issuing the denial is the expected outcome, not refusing to issue anything
 (the reference library provides `strip_reserved`, §7.12).
@@ -200,7 +201,7 @@ reproduces byte for byte; the vectors of §7 are separate (§7.11).
 
 ## 6. Versioning
 
-This document is v0.2. Additive changes that keep every v0.1 envelope valid are
+This document is v0.3. Additive changes that keep every v0.1 envelope valid are
 minor revisions. A change to the field set, the canonicalization, or the
 signature scheme is a new major version.
 
@@ -213,6 +214,13 @@ which reserves one member name inside `params`. A v0.1 envelope that already use
 something else is the only v0.1 envelope a v0.2 verifier treats differently: it
 is still accepted under the policy `classical`, and rejected under the other two
 as a malformed container.
+
+v0.3 changes nothing in §3 or §4. It reserves a second member name inside
+`params` (§8). A verifier that does not know §8 still verifies an envelope that
+uses it: the member is ordinary `params` to it, covered by the signatures like
+any other. A v0.2 envelope that already used that exact name is not treated
+differently by §4; it fails only the evidence check of §8.3, which a v0.2
+envelope was never asked to pass.
 
 ## 7. Post-quantum signatures (optional)
 
@@ -869,7 +877,76 @@ Without the `pq` dependency the library behaves as §7.5 describes, and issuing 
 hybrid envelope raises an error that names the dependency. An exception raised
 by the binding store itself is not turned into a verdict (§7.8).
 
-## 8. References
+## 8. Evidence references (optional)
+
+### 8.1 Purpose
+
+An envelope records what was decided. It does not say why. The reason is a
+document produced by whatever made the decision, for example a compliance
+evaluation. This section lets an envelope commit to such a document, and to the
+request it answers, without changing the eight members and without defining the
+document. Different deciders produce different documents; the reference says
+which kind with `type`, and the format of each kind is defined elsewhere.
+
+### 8.2 The reference
+
+The reference is the value of the reserved member
+`action.params["stellarminds.ai.evidence"]`: an object with exactly these four
+members, all strings.
+
+| Member | Rule |
+|---|---|
+| `type` | 1 to 64 characters of ASCII letters, digits, `.`, `-` and `/`, starting with a letter or digit. Names the kind of document, for example `locp-verdict/1`. |
+| `digest` | `sha256:` followed by the 64 lower-case hex digits of the SHA-256 of the document's canonical bytes. |
+| `audience` | 1 to 256 characters, no control characters. The party the decision was made for. |
+| `nonce` | 16 to 256 characters, no control characters. A challenge chosen by that party, so the envelope answers one request. |
+
+The document is a JSON object. Its canonical bytes are produced as in §3.1:
+members sorted by key, no insignificant whitespace, non-ASCII escaped, and no
+value JSON cannot hold. Every object key at every depth is a string.
+
+An issuer adds the reference itself, before signing, from a document it holds.
+It MUST NOT sign a reference taken from caller-supplied `params` (§3). With
+post-quantum signatures (§7) the reference is part of `params` and so is covered
+by both signatures.
+
+The document is not carried in the envelope. It travels beside it, so an
+envelope stays small and the document can be withheld from parties that see
+only the envelope.
+
+### 8.3 Verification
+
+A relying party that asked for a decision knows its own identity and the nonce
+it sent. Given an envelope and a document, it accepts the evidence only when all
+of these hold:
+
+1. the envelope verifies (§4, and §7 under the policy the party uses);
+2. the envelope carries the reference, and the reference is well formed (§8.2);
+3. `type` is the kind of document the party expects, when it expects one;
+4. `digest` is the SHA-256 of the document's canonical bytes;
+5. `audience` and `nonce` equal the values the party expects. The party uses
+   its own values, never ones read from the envelope.
+
+Passing these checks shows that the holder of the signing key issued this
+outcome, for this request, on the basis of this document. It does not show that
+the document is correct. Whether the document supports the outcome is checked
+by the rules for its `type`.
+
+### 8.4 Security considerations
+
+- **Replay.** Without step 5 an envelope issued to one party, or for one request,
+  could be shown to another. A party that does not send a fresh nonce gets no
+  protection against replay to itself.
+- **Substitution.** The digest binds the document. Any change to it, including
+  the order of members in an array, changes the digest; key order and spacing do
+  not.
+- **Confidentiality.** The digest of a short or guessable document can be
+  confirmed by guessing. A document that holds private values should commit to
+  them with salts rather than include them in the clear.
+- **Comparison.** Implementations should compare the digest, audience and nonce
+  in constant time.
+
+## 9. References
 
 - [RFC 2119] Key words for use in RFCs.
 - [RFC 3339] Date and Time on the Internet: Timestamps.

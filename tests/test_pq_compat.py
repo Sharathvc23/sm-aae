@@ -223,7 +223,7 @@ def test_old_call_shapes_still_work(sk: str) -> None:
                 assert parameter.kind == old_params[name].kind
                 assert parameter.default == old_params[name].default
             else:
-                assert name.startswith("pq_") or name == "include_pq_pub"
+                assert name.startswith("pq_") or name in ("include_pq_pub", "evidence")
                 assert parameter.kind is inspect.Parameter.KEYWORD_ONLY
                 assert parameter.default is not inspect.Parameter.empty
     assert inspect.signature(verify_envelope).parameters["pq_policy"].default == "auto"

@@ -59,6 +59,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 from sm_aae import pq as _pq
+from sm_aae.evidence import EVIDENCE_PARAMS_KEY, EvidenceRef
 from sm_aae.pq import PQ_PARAMS_KEY, PQKeyResolver
 
 if TYPE_CHECKING:
@@ -235,8 +236,9 @@ def pq_signing_input(envelope: Envelope) -> bytes:
 def strip_reserved(params: Mapping[str, Any]) -> tuple[dict[str, Any], bool]:
     """``params`` without the reserved member, and whether it was there.
 
-    :func:`issue_envelope` refuses ``params`` that contain the reserved member
-    ``"stellarminds.ai.hybrid_signatures"`` (:data:`sm_aae.PQ_PARAMS_KEY`). When
+    :func:`issue_envelope` refuses ``params`` that contain a reserved member:
+    ``"stellarminds.ai.hybrid_signatures"`` (:data:`sm_aae.PQ_PARAMS_KEY`) or
+    ``"stellarminds.ai.evidence"`` (:data:`sm_aae.EVIDENCE_PARAMS_KEY`). When
     ``params`` comes from a requester, that refusal is something the requester
     can trigger. A gatekeeper that must still record its decision, a denial in
     particular, passes the requester's ``params`` through this function and
@@ -253,7 +255,7 @@ def strip_reserved(params: Mapping[str, Any]) -> tuple[dict[str, Any], bool]:
     from being recorded.
 
     The result is a new plain ``dict`` with the same members in the same order,
-    minus every key equal to the reserved name; ``params`` is not modified, and
+    minus every key equal to a reserved name; ``params`` is not modified, and
     nested values are not copied. Only the top level is reserved: nested
     occurrences of the name are ordinary data and are kept. Raises ``TypeError``
     if ``params`` is not a mapping.
@@ -265,7 +267,9 @@ def strip_reserved(params: Mapping[str, Any]) -> tuple[dict[str, Any], bool]:
     for key, value in params.items():
         # ``str.__eq__``, not ``==``: a key whose own ``__eq__`` lies about its
         # name must still be removed.
-        if isinstance(key, str) and str.__eq__(key, PQ_PARAMS_KEY) is True:
+        if isinstance(key, str) and (
+            str.__eq__(key, PQ_PARAMS_KEY) is True or str.__eq__(key, EVIDENCE_PARAMS_KEY) is True
+        ):
             removed = True
             continue
         clean[key] = value
@@ -307,6 +311,7 @@ def issue_envelope(
     issued_at: str,
     pq_signer: Signer | Sequence[Signer] | None = None,
     include_pq_pub: bool = True,
+    evidence: EvidenceRef | None = None,
 ) -> Envelope:
     """Build and sign a complete envelope; the only way envelopes are minted.
 
@@ -332,6 +337,12 @@ def issue_envelope(
     not know the container accepts it. ``params`` itself is not modified.
     ``include_pq_pub=False`` leaves the ML-DSA public key out of the container
     (it is 1,952 bytes for ML-DSA-65); a verifier then needs a key resolver.
+
+    ``evidence`` (an :class:`sm_aae.EvidenceRef`) commits the envelope to the
+    evidence behind its outcome (``SPEC.md`` §8): it is stored in
+    ``action.params["stellarminds.ai.evidence"]`` and covered by every signature.
+    ``params`` that already holds that member is refused, with or without
+    ``evidence``, as for the post-quantum container.
 
     Without ``pq_signer`` the envelope is byte-for-byte what 0.1.0 produced for
     the same arguments; 0.1.0 also accepted ``params`` holding the reserved
@@ -372,8 +383,20 @@ def issue_envelope(
             "post-quantum signatures are added with pq_signer"
         )
         raise ValueError(msg)
+    if isinstance(params, dict) and EVIDENCE_PARAMS_KEY in params:
+        msg = (
+            f"params must not contain the reserved member {EVIDENCE_PARAMS_KEY!r}; "
+            "an evidence reference is added with evidence"
+        )
+        raise ValueError(msg)
     if pq_signer is not None and not isinstance(params, dict):
         raise ValueError("params must be an object to carry post-quantum signatures")
+    if evidence is not None:
+        if not isinstance(evidence, EvidenceRef):
+            raise TypeError("evidence must be an sm_aae.EvidenceRef")
+        if not isinstance(params, dict):
+            raise ValueError("params must be an object to carry an evidence reference")
+        params = {**params, EVIDENCE_PARAMS_KEY: evidence.to_dict()}
     key = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(signing_key))
     envelope: Envelope = {
         "agent_id": agent_id,
