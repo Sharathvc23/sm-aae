@@ -237,6 +237,41 @@ What to know before turning it on:
   was issued. Envelopes without `pq_signer` are byte-for-byte what 0.1.0
   produced.
 
+## Evidence references (optional)
+
+An envelope can commit to the document behind its outcome, and to the request it
+answers (SPEC §8). The document travels beside the envelope:
+
+```python
+from sm_aae import EvidenceRef, issue_envelope, verify_evidence
+
+document = {"rule": "release-window", "outcome": "COMPLIANT"}
+ref = EvidenceRef.for_document(
+    document, type="example/1", audience="deployer", nonce="n-0123456789abcdef"
+)
+env = issue_envelope(
+    sk,
+    agent_id="agent-1",
+    verb="deploy",
+    resource="service-a",
+    params={"version": "1.2.0"},
+    policy_id="rule:release-window",
+    outcome="authorized",
+    prev_hash=None,
+    issued_at="2026-12-09T10:00:00Z",
+    evidence=ref,
+)
+
+check = verify_evidence(env, document, audience="deployer", nonce="n-0123456789abcdef")
+assert check.ok, check.reasons
+```
+
+`verify_evidence` checks the envelope, the reference, the digest, and that the
+audience and nonce are the ones the relying party expects. It does not read the
+document: whether the document supports the outcome is checked by the rules for
+its `type`. A verifier that does not know the extension still verifies the
+envelope.
+
 ## Public API
 
 | Function | Purpose |
@@ -244,7 +279,12 @@ What to know before turning it on:
 | `issue_envelope(signing_key, *, …, pq_signer=None, include_pq_pub=True)` | Build and sign a complete envelope. |
 | `verify_envelope(candidate, *, pq_policy="auto", …) -> bool` | Structural + signature check; never raises. |
 | `verify_envelope_detailed(candidate, *, pq_policy="auto", …) -> VerifyResult` | The same check, reporting the Ed25519 and post-quantum outcomes separately. |
-| `strip_reserved(params) -> (dict, bool)` | `params` without the reserved member, and whether it was there; issue a requester's decision with the result. |
+| `strip_reserved(params) -> (dict, bool)` | `params` without the reserved members, and whether one was there; issue a requester's decision with the result. |
+| `EvidenceRef.for_document(document, *, type, audience, nonce)` | A reference that commits an envelope to `document` for one request; pass it to `issue_envelope(..., evidence=)`. |
+| `verify_evidence(envelope, document, *, audience, nonce, type=None, …) -> EvidenceCheck` | Whether the envelope verifies and commits to this document for this audience and nonce; never raises on bad input. |
+| `evidence_ref(envelope)` / `evidence_problem(envelope)` | The envelope's reference, or why it has none. |
+| `load_document(text) -> dict` | Parse a received evidence document, refusing duplicate member names. |
+| `evidence_digest(document) -> str` | `sha256:` and the hex SHA-256 of the document's canonical bytes. |
 | `envelope_hash(envelope) -> str` | SHA-256 of the signed envelope (what `prev_hash` points at). |
 | `canonical_bytes(envelope) -> bytes` | The exact bytes the Ed25519 signature covers. |
 | `order_chain(envelopes, *, pq_policy="auto", …) -> list \| None` | The agent's unique causal chain, or `None`. |

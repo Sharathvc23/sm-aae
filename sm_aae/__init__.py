@@ -49,6 +49,17 @@ from sm_aae.envelope import (
     verify_envelope,
     verify_envelope_detailed,
 )
+from sm_aae.evidence import (
+    EVIDENCE_PARAMS_KEY,
+    EvidenceCheck,
+    EvidenceRef,
+    canonical_document,
+    evidence_digest,
+    evidence_problem,
+    evidence_ref,
+    load_document,
+    verify_evidence,
+)
 from sm_aae.pq import (
     PQ_ISSUER_AWARE_MARKER,
     PQ_KEY_SOURCES,
@@ -77,6 +88,7 @@ except _PackageNotFoundError:  # running from a source tree, not installed
     __version__ = "0.0.0.dev0"
 
 __all__ = [
+    "EVIDENCE_PARAMS_KEY",
     "OUTCOMES",
     "PQ_ISSUER_AWARE_MARKER",
     "PQ_KEY_SOURCES",
@@ -85,6 +97,8 @@ __all__ = [
     "PQ_PROFILE",
     "PQ_STATUSES",
     "Envelope",
+    "EvidenceCheck",
+    "EvidenceRef",
     "PQKeyIssuerError",
     "PQKeyNotEnrolledError",
     "PQKeyResolver",
@@ -92,11 +106,16 @@ __all__ = [
     "VerifyResult",
     "__version__",
     "canonical_bytes",
+    "canonical_document",
     "ed25519_key_problem",
     "envelope_hash",
+    "evidence_digest",
+    "evidence_problem",
+    "evidence_ref",
     "is_issuer_aware",
     "is_rfc3339",
     "issue_envelope",
+    "load_document",
     "order_chain",
     "pq_available",
     "pq_issuer_key_resolver",
@@ -105,4 +124,5 @@ __all__ = [
     "strip_reserved",
     "verify_envelope",
     "verify_envelope_detailed",
+    "verify_evidence",
 ]
