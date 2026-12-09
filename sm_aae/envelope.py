@@ -376,6 +376,13 @@ def issue_envelope(
     if not is_rfc3339(issued_at):
         msg = f"issued_at is not a valid RFC 3339 timestamp: {issued_at!r}"
         raise ValueError(msg)
+    if isinstance(params, dict) and type(params) is not dict:
+        # A ``dict`` subclass can hide a key from its own ``__iter__`` or
+        # ``keys`` while ``json.dumps`` still writes it, so checking the
+        # caller's object and signing it could sign a reserved member the checks
+        # never saw. Check and sign a plain copy read through ``dict.items``. A
+        # plain ``dict`` is used as given, as in earlier releases.
+        params = dict(dict.items(params))
     bad_key = _non_string_key(params)
     if bad_key is not None:
         # JSON object keys are strings. ``json.dumps`` would turn an int key into

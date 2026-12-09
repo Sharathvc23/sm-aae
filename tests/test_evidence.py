@@ -473,3 +473,35 @@ def test_load_document_refuses_duplicate_names() -> None:
             load_document(text)
     with pytest.raises(ValueError, match="deeply"):
         load_document('{"a":' * 100_000 + "1" + "}" * 100_000)
+
+
+class _Hide(dict):  # type: ignore[type-arg]
+    def __iter__(self) -> Any:
+        return iter([k for k in dict.keys(self) if k not in (EVIDENCE_PARAMS_KEY, PQ_PARAMS_KEY)])
+
+    def keys(self) -> Any:  # type: ignore[override]
+        return list(iter(self))
+
+
+@pytest.mark.parametrize("name", [EVIDENCE_PARAMS_KEY, PQ_PARAMS_KEY])
+def test_a_dict_that_hides_a_reserved_key_is_still_refused(sk: str, name: str) -> None:
+    with pytest.raises(ValueError, match="reserved member"):
+        issue(sk, params=_Hide({name: GOOD, "amount": 1}))
+
+
+def test_a_dict_subclass_is_signed_as_a_plain_copy(sk: str) -> None:
+    env = issue(sk, params=_Hide({"amount": 1}))
+    assert type(env["action"]["params"]) is dict
+    assert verify_envelope(env)
+
+
+def test_load_document_refuses_constants_and_non_text() -> None:
+    from sm_aae import load_document
+
+    for text in ('{"a": NaN}', '{"a": Infinity}', '{"a": -Infinity}'):
+        with pytest.raises(ValueError, match="not JSON"):
+            load_document(text)
+    for bad in (5, None, bytearray(b"{}")):
+        with pytest.raises(TypeError):
+            load_document(bad)  # type: ignore[arg-type]
+    assert load_document('{"a": 1}'.encode("utf-16")) == {"a": 1}

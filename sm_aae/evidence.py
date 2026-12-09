@@ -182,9 +182,16 @@ def load_document(data: str | bytes) -> dict[str, Any]:
 
     ``json.loads`` keeps the last of two duplicates and another reader may keep
     the first, so a document with duplicates could be hashed by one verifier and
-    read differently by another. Raises ``ValueError`` for duplicates, for text
-    that is not JSON, and for a top level that is not an object.
+    read differently by another. Bytes may be UTF-8, UTF-16 or UTF-32, as
+    ``json.loads`` detects them.
+
+    Raises ``ValueError`` for duplicates, for text that is not JSON (``NaN`` and
+    the infinities included), for nesting too deep to parse, and for a top
+    level that is not an object; ``TypeError`` when ``data`` is not text or
+    bytes.
     """
+    if type(data) is not str and type(data) is not bytes:
+        raise TypeError("an evidence document is parsed from str or bytes")
 
     def pairs(items: list[tuple[str, Any]]) -> dict[str, Any]:
         result: dict[str, Any] = {}
@@ -194,8 +201,11 @@ def load_document(data: str | bytes) -> dict[str, Any]:
             result[key] = value
         return result
 
+    def constant(name: str) -> Any:
+        raise ValueError(f"{name} is not JSON")
+
     try:
-        document = json.loads(data, object_pairs_hook=pairs)
+        document = json.loads(data, object_pairs_hook=pairs, parse_constant=constant)
     except RecursionError as exc:
         raise ValueError("the evidence document is nested too deeply") from exc
     if type(document) is not dict:
