@@ -38,8 +38,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install -e ".[dev]"
-      - run: python -c "import importlib.util as u, sys; sys.exit(u.find_spec('sm_signing') is not None)"
+      # sm-signing is a core dependency since 0.4.0. What the pq extra adds is a
+      # cryptography release with ML-DSA (the module first appears in 47), so the
+      # job pins one without it and checks the module is missing.
+      - run: pip install -e ".[dev]" "cryptography<47"
+      - run: python -c "import importlib.util as u, sys; sys.exit(u.find_spec('cryptography.hazmat.primitives.asymmetric.mldsa') is not None)"
       - run: mypy sm_aae
       - run: pytest
 
