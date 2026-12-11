@@ -819,7 +819,8 @@ of §7.1 in testable form.
 ### 7.12 Reference implementation
 
 In the reference library the extension needs the optional `pq` dependency
-(`pip install 'sm-aae[pq]'`, which installs the `sm-signing` package).
+(`pip install 'sm-aae[pq]'`, which installs `sm-signing[pq]`: `sm-signing`, a core
+dependency since 0.4, together with a cryptography release that has ML-DSA).
 
 - `issue_envelope(..., pq_signer=signer, include_pq_pub=True)` issues a hybrid
   envelope.
@@ -907,8 +908,8 @@ members sorted by the UTF-16 code units of their names, no insignificant whitesp
 strings and numbers written as ECMAScript writes them, encoded as UTF-8. JCS gives the
 same bytes in every language. (v0.3 used the form of §3.1, Python's `json` with ASCII
 escaping, which other languages do not reproduce; a v0.3 digest of a document that holds
-non-ASCII text, U+007F, a non-integer number or an integral float such as `1.0` differs
-from the v0.4 digest. The envelope itself, §3.1, is unchanged.) In addition:
+non-ASCII text, U+007F, a non-integer number, an integral float such as `1.0` or an
+integer outside ±(2^53−1) differs from the v0.4 digest. The envelope itself, §3.1, is unchanged.) In addition:
 
 - every string, and every object key, is a sequence of Unicode scalar values:
   a lone surrogate (`\ud800` to `\udfff` unpaired) is refused;

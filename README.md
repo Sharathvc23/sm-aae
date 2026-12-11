@@ -87,7 +87,7 @@ were, and an envelope with the extra signature still verifies under every
 existing verifier, the released 0.1.0 included. The full rules are in
 [`SPEC.md`](SPEC.md) §7.
 
-It needs the optional `pq` extra, which installs `sm-signing` from PyPI:
+It needs the optional `pq` extra, which installs `sm-signing` with ML-DSA support (a cryptography release with ML-DSA, 48 or later):
 
 ```bash
 pip install 'sm-aae[pq]'
