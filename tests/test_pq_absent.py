@@ -72,6 +72,19 @@ def test_availability_is_reported(no_pq: None) -> None:
     assert pq_available() is False
 
 
+def test_a_base_install_is_not_the_extra(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``sm-signing`` is a core dependency, so importing it does not show the
+    extra. Without a cryptography release that has ML-DSA the extra is absent: a
+    hybrid signature is not checked, and ``pq-required`` rejects."""
+    monkeypatch.setitem(sys.modules, "cryptography.hazmat.primitives.asymmetric.mldsa", None)
+    assert pq_available() is False
+    env = load_vector(PQ_VECTOR_PATHS[0])["envelope"]
+    res = verify_envelope_detailed(env)
+    assert (res.pq_status, res.pq_reason) == ("not-checked", "backend-unavailable")
+    assert "install" in res.pq_detail
+    assert not verify_envelope(env, pq_policy="pq-required")
+
+
 def test_constants_are_stable() -> None:
     assert PQ_POLICIES == ("classical", "auto", "pq-required")
     assert PQ_STATUSES == ("verified", "failed", "not-checked")

@@ -4,7 +4,33 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
-## [0.3.0] — Unreleased
+## [0.4.0] — Unreleased
+
+### Changed (breaking for evidence digests)
+
+- **Evidence digests cover RFC 8785 (JCS) bytes** (SPEC §8.2), written by
+  `sm-signing` 0.4's `canonicalize`: UTF-8, members sorted by UTF-16 code
+  units, ECMAScript strings and numbers. v0.3 hashed Python's `json` with ASCII
+  escaping, which other languages do not reproduce. A v0.3 digest of a document
+  holding non-ASCII text, U+007F, a non-integer number, an integral float
+  such as `1.0` or an integer outside ±(2^53−1) (JCS writes `2**60` as
+  `1152921504606847000` and `10**21` as `1e+21`) differs from the v0.4 digest; documents of ASCII strings,
+  booleans, `null` and safe integers keep theirs. The envelope's own bytes
+  (SPEC §3.1) and its signatures are unchanged.
+- **`load_document` uses `sm-signing`'s strict reader.** Besides duplicate
+  names and non-finite numbers, it now refuses integers that readers would read
+  as different numbers, invalid UTF-8 (UTF-16 input included: RFC 8259 asks for
+  UTF-8), a byte-order mark and nesting past 128 levels.
+- `sm-signing>=0.4.0` is now a core dependency. Its core is pure standard
+  library, and it is imported only when an evidence function runs, so plain
+  envelope use still never loads it. The `pq` extra now asks for `sm-signing[pq]>=0.4.0`.
+- **`pq_available()` checks for ML-DSA.** Since `sm-signing` is always
+  installed, it now also requires a cryptography release with the ML-DSA
+  module, which is what the `pq` extra adds. Without it, `pq_available()` is
+  `False`, a hybrid signature is reported `not-checked`, and `pq-required`
+  rejects.
+
+## [0.3.0] — 2026-12-09
 
 ### Added
 

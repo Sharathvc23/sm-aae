@@ -60,6 +60,7 @@ only when the resolver is marked issuer-aware (:data:`PQ_ISSUER_AWARE_MARKER`), 
 from __future__ import annotations
 
 import hashlib
+import importlib
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -243,7 +244,8 @@ def check_policy(policy: str) -> str:
 
 
 def pq_available() -> bool:
-    """Whether the hybrid profile implementation (the ``pq`` extra) can be imported.
+    """Whether the ``pq`` extra is installed: ``sm-signing``'s hybrid profile and a
+    cryptography release that has the ML-DSA module.
 
     ``True`` does not promise that ML-DSA itself is usable: that also needs a
     build of the cryptography library with ML-DSA support, which the extra requires. A
@@ -259,12 +261,17 @@ def pq_available() -> bool:
 def _load_verify_hybrid() -> Callable[..., Any] | None:
     """``sm_signing.verify_hybrid``, or ``None`` when the ``pq`` extra is missing.
 
+    ``sm-signing`` is a core dependency, so its import alone does not show the
+    extra. What the extra adds is a cryptography release with the ML-DSA module
+    (48 or later), so that module is imported first.
+
     ``KeySource`` is imported with it on purpose. It exists only in the releases
     that apply the trusted-key rule of ``pq-required``, never pin implicitly and
     bound their input; an older install is treated as absent instead of being
     asked to enforce rules it does not have.
     """
     try:
+        importlib.import_module("cryptography.hazmat.primitives.asymmetric.mldsa")
         from sm_signing import KeySource, verify_hybrid  # noqa: F401
     except ImportError:
         return None

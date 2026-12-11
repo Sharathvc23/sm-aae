@@ -25,7 +25,6 @@ from __future__ import annotations
 import builtins
 import hashlib
 import hmac
-import json
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -119,95 +118,46 @@ def _same_text(actual: str, expected: object) -> bool:
 
 
 def canonical_document(document: Mapping[str, Any]) -> bytes:
-    """The canonical bytes of an evidence document: sorted-key compact JSON,
-    ASCII-escaped, as for the envelope itself (``SPEC.md`` §3.1).
+    """The canonical bytes of an evidence document: RFC 8785 (JCS), as
+    ``sm_signing.canonicalize`` writes it (``SPEC.md`` §8.2).
+
+    Since 0.4.0. JCS gives the same bytes in every language; until 0.3 the
+    digest covered Python's ``json`` with ASCII escaping, which other languages
+    do not reproduce.
 
     The document must be built of the plain JSON types only, exactly: ``dict``
     with ``str`` keys, ``list``, ``str``, ``int``, ``float``, ``bool`` and
-    ``None``. A subclass can serialize one value and answer another when read,
-    so the document hashed would not be the document used.
-
+    ``None``; a subclass can serialize one value and answer another when read.
     Raises ``TypeError`` for any other type or a non-string key, and
-    ``ValueError`` for NaN, an infinity, a cycle, a lone surrogate, nesting too
-    deep to serialize, or an integer too long to write.
+    ``ValueError`` for NaN, an infinity, a cycle, a lone surrogate, nesting
+    deeper than 128 levels, or an integer that would be written as another
+    number.
     """
-    _check_types(document)
-    try:
-        text = json.dumps(document, sort_keys=True, separators=(",", ":"), allow_nan=False)
-    except RecursionError as exc:
-        raise ValueError("the evidence document is nested too deeply") from exc
-    return text.encode("utf-8")
+    # Imported here, so plain envelope use never loads sm-signing.
+    from sm_signing.jcs import canonicalize
 
-
-_SCALARS = (str, int, float, bool, type(None))
-
-
-def _check_types(value: object) -> None:
-    """Refuse anything but the plain JSON types. Iterative, so a deep document
-    cannot exhaust the recursion limit, and once per container, so a cycle ends
-    here and is reported by ``json.dumps``."""
-    stack: list[object] = [value]
-    seen: set[int] = set()
-    while stack:
-        item = stack.pop()
-        if type(item) is dict:
-            if id(item) in seen:
-                continue  # checked already; json.dumps reports a true cycle
-            seen.add(id(item))
-            for key, member in item.items():
-                if type(key) is not str:
-                    raise TypeError(f"evidence document keys must be strings, got {key!r}")
-                _check_text(key)
-                stack.append(member)
-        elif type(item) is list:
-            if id(item) in seen:
-                continue
-            seen.add(id(item))
-            stack.extend(item)
-        elif type(item) is str:
-            _check_text(item)
-        elif type(item) not in _SCALARS:
-            name = type(item).__name__
-            raise TypeError(f"evidence documents hold only plain JSON types, got {name}")
-
-
-def _check_text(text: str) -> None:
-    if any(0xD800 <= ord(ch) <= 0xDFFF for ch in text):
-        raise ValueError("the evidence document contains a lone surrogate")
+    return canonicalize(document)
 
 
 def load_document(data: str | bytes) -> dict[str, Any]:
-    """Parse an evidence document received as JSON text, refusing duplicate
-    member names at any depth (``SPEC.md`` §8.2).
+    """Parse an evidence document received as JSON text (``SPEC.md`` §8.2).
 
-    ``json.loads`` keeps the last of two duplicates and another reader may keep
-    the first, so a document with duplicates could be hashed by one verifier and
-    read differently by another. Bytes may be UTF-8, UTF-16 or UTF-32, as
-    ``json.loads`` detects them.
+    Uses ``sm-signing``'s strict reader, which refuses what JSON readers
+    disagree on: duplicate member names (one reader keeps the first, another
+    the last), ``NaN`` and the infinities, numbers too large for a double,
+    integers that readers would read as different numbers, lone surrogates, a
+    byte-order mark, invalid UTF-8 and nesting deeper than 128 levels.
 
-    Raises ``ValueError`` for duplicates, for text that is not JSON (``NaN`` and
-    the infinities included), for nesting too deep to parse, and for a top
-    level that is not an object; ``TypeError`` when ``data`` is not text or
-    bytes.
+    Raises ``ValueError`` for all of those and for a top level that is not an
+    object; ``TypeError`` when ``data`` is not ``str`` or ``bytes``.
     """
     if type(data) is not str and type(data) is not bytes:
         raise TypeError("an evidence document is parsed from str or bytes")
+    from sm_signing.strict_json import (
+        parse_json_strict,  # plain envelope use never loads sm-signing
+    )
 
-    def pairs(items: list[tuple[str, Any]]) -> dict[str, Any]:
-        result: dict[str, Any] = {}
-        for key, value in items:
-            if key in result:
-                raise ValueError(f"duplicate member name {key!r}")
-            result[key] = value
-        return result
-
-    def constant(name: str) -> Any:
-        raise ValueError(f"{name} is not JSON")
-
-    try:
-        document = json.loads(data, object_pairs_hook=pairs, parse_constant=constant)
-    except RecursionError as exc:
-        raise ValueError("the evidence document is nested too deeply") from exc
+    document = parse_json_strict(data)
     if type(document) is not dict:
         raise ValueError("an evidence document is a JSON object")
     return document
