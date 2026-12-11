@@ -10,7 +10,7 @@ from sm_aae import envelope_hash, issue_envelope, order_chain, verify_envelope
 
 
 def test_version_exposed() -> None:
-    assert sm_aae.__version__ == "0.3.0"
+    assert sm_aae.__version__ == "0.4.0"
 
 
 def test_end_to_end_issue_verify_chain() -> None:

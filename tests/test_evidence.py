@@ -159,8 +159,12 @@ def test_the_digest_ignores_key_order() -> None:
     )
 
 
-def test_the_digest_is_ascii_escaped() -> None:
-    assert canonical_document({"k": "é"}) == b'{"k":"\\u00e9"}'
+def test_the_digest_covers_rfc_8785_bytes() -> None:
+    # Since 0.4.0: UTF-8, ECMAScript numbers (SPEC §8.2).
+    assert (
+        canonical_document({"k": "\u00e9", "n": [1.0, 1e21]})
+        == '{"k":"\u00e9","n":[1,1e+21]}'.encode()
+    )
 
 
 @pytest.mark.parametrize("bad", [{"x": float("nan")}, {"x": float("inf")}])
@@ -367,7 +371,7 @@ def test_a_cyclic_document_is_refused(sk: str) -> None:
     listed: list[Any] = []
     listed.append(listed)
     for document in (looped, {"x": listed}):
-        with pytest.raises(ValueError, match=r"[Cc]ircular"):
+        with pytest.raises(ValueError, match=r"cycle|nested deeper"):
             evidence_digest(document)
         assert not verify_evidence(
             issue(sk, evidence=_ref()), document, audience=AUD, nonce=NONCE
@@ -387,7 +391,7 @@ def test_a_very_deep_document_is_reported_not_raised(sk: str) -> None:
     for _ in range(100_000):
         node["a"] = {}
         node = node["a"]
-    with pytest.raises(ValueError, match="deeply"):
+    with pytest.raises(ValueError, match="nested deeper"):
         evidence_digest(deep)
     assert not verify_evidence(issue(sk, evidence=_ref()), deep, audience=AUD, nonce=NONCE).ok
 
@@ -471,8 +475,11 @@ def test_load_document_refuses_duplicate_names() -> None:
     for text in ("[1]", "1", "null", "not json"):
         with pytest.raises(ValueError):
             load_document(text)
-    with pytest.raises(ValueError, match="deeply"):
+    with pytest.raises(ValueError, match="nested deeper"):
         load_document('{"a":' * 100_000 + "1" + "}" * 100_000)
+    for text in ("9007199254740993", '{"n": 18446744073709551615}'):
+        with pytest.raises(ValueError, match="no exact double"):
+            load_document('{"x": ' + text + "}" if text[0] != "{" else text)
 
 
 class _Hide(dict):  # type: ignore[type-arg]
@@ -504,18 +511,21 @@ def test_load_document_refuses_constants_and_non_text() -> None:
     for bad in (5, None, bytearray(b"{}")):
         with pytest.raises(TypeError):
             load_document(bad)  # type: ignore[arg-type]
-    assert load_document('{"a": 1}'.encode("utf-16")) == {"a": 1}
+    # RFC 8259: JSON exchanged between systems is UTF-8.
+    with pytest.raises(ValueError, match="UTF-8"):
+        load_document('{"a": 1}'.encode("utf-16"))
+    assert load_document('{"a": "\u00e9"}'.encode()) == {"a": "\u00e9"}
 
 
 def test_the_digest_matches_the_shared_known_answer() -> None:
     # The same document and bytes are pinned in sm-locp's verdict tests, so the
-    # two libraries agree on what an envelope commits to.
+    # two libraries agree on what an envelope commits to. RFC 8785 since 0.4.0.
     document = {
         "type": "locp-verdict/1",
         "outcome": "COMPLIANT",
-        "nested": {"b": [1, 2.5, None], "a": "é"},
+        "nested": {"b": [1, 2.5, None], "a": "\u00e9"},
     }
     expected = hashlib.sha256(
-        b'{"nested":{"a":"\\u00e9","b":[1,2.5,null]},"outcome":"COMPLIANT","type":"locp-verdict/1"}'
+        '{"nested":{"a":"\u00e9","b":[1,2.5,null]},"outcome":"COMPLIANT","type":"locp-verdict/1"}'.encode()
     ).hexdigest()
     assert evidence_digest(document) == "sha256:" + expected

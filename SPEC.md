@@ -901,20 +901,28 @@ members, all strings.
 | `audience` | 1 to 256 characters, no control characters. The party the decision was made for. |
 | `nonce` | 16 to 256 characters, no control characters. A challenge chosen by that party, so the envelope answers one request. |
 
-The document is a JSON object. Its canonical bytes are produced as in §3.1:
-members sorted by key, no insignificant whitespace, non-ASCII escaped, and no
-value JSON cannot hold. In addition:
+The document is a JSON object. Since v0.4 its canonical bytes are the **JSON
+Canonicalization Scheme, RFC 8785 (JCS)**, as `sm-signing` writes it (its SPEC §9):
+members sorted by the UTF-16 code units of their names, no insignificant whitespace,
+strings and numbers written as ECMAScript writes them, encoded as UTF-8. JCS gives the
+same bytes in every language. (v0.3 used the form of §3.1, Python's `json` with ASCII
+escaping, which other languages do not reproduce; a v0.3 digest of a document that holds
+non-ASCII text, U+007F, a non-integer number or an integral float such as `1.0` differs
+from the v0.4 digest. The envelope itself, §3.1, is unchanged.) In addition:
 
 - every string, and every object key, is a sequence of Unicode scalar values:
   a lone surrogate (`\ud800` to `\udfff` unpaired) is refused;
 - no object has two members with the same name. JSON readers disagree on which
   of two duplicates they keep, so two verifiers could hash or read different
   values from the same bytes. A verifier MUST refuse a document or a reference
-  with duplicate member names (the reference library parses with
-  `load_document`, which does);
-- integers SHOULD stay within ±(2^53 − 1), which every JSON reader holds
-  exactly. An implementation MAY refuse a document with a larger integer; it
-  MUST NOT accept one it cannot write back exactly.
+  with duplicate member names;
+- an integer that a double cannot hold, written so that readers would read
+  different numbers (`9007199254740993`), is refused, by the reader and when
+  hashing (`sm-signing` SPEC §8.3, §9.2).
+
+A verifier SHOULD parse a received document with a reader that refuses what readers
+disagree on; the reference library's `load_document` uses `sm-signing`'s strict reader,
+which does.
 
 The four strings of the reference follow the same rule on surrogates.
 

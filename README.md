@@ -283,8 +283,8 @@ envelope.
 | `EvidenceRef.for_document(document, *, type, audience, nonce)` | A reference that commits an envelope to `document` for one request; pass it to `issue_envelope(..., evidence=)`. |
 | `verify_evidence(envelope, document, *, audience, nonce, type=None, …) -> EvidenceCheck` | Whether the envelope verifies and commits to this document for this audience and nonce; never raises on bad input. |
 | `evidence_ref(envelope)` / `evidence_problem(envelope)` | The envelope's reference, or why it has none. |
-| `load_document(text) -> dict` | Parse a received evidence document, refusing duplicate member names. |
-| `evidence_digest(document) -> str` | `sha256:` and the hex SHA-256 of the document's canonical bytes. |
+| `load_document(text) -> dict` | Parse a received evidence document with `sm-signing`'s strict reader, refusing what JSON readers disagree on. |
+| `evidence_digest(document) -> str` | `sha256:` and the hex SHA-256 of the document's RFC 8785 (JCS) bytes, the same in every language. |
 | `envelope_hash(envelope) -> str` | SHA-256 of the signed envelope (what `prev_hash` points at). |
 | `canonical_bytes(envelope) -> bytes` | The exact bytes the Ed25519 signature covers. |
 | `order_chain(envelopes, *, pq_policy="auto", …) -> list \| None` | The agent's unique causal chain, or `None`. |

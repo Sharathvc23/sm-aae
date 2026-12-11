@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "sm-aae"
-version = "0.3.0"
+version = "0.4.0"
 description = "Attested Action Envelope — a signed, per-agent-chained record of a pre-action authorization verdict"
 readme = "README.md"
 license = "MIT"
@@ -32,6 +32,9 @@ classifiers = [
 ]
 dependencies = [
     "cryptography>=41.0",
+    # RFC 8785 canonical JSON for evidence digests (SPEC.md §8). The core of
+    # sm-signing is pure standard library; its crypto backends stay optional.
+    "sm-signing>=0.4.0",
 ]
 
 [project.urls]
@@ -48,7 +51,7 @@ Documentation = "https://github.com/Sharathvc23/sm-aae/blob/main/docs/WALKTHROUG
 # release in which `pq-required` counts only a key the verifier trusts,
 # verification never pins a key by itself, and input is bounded.
 pq = [
-    "sm-signing[pq]>=0.3.1",
+    "sm-signing[pq]>=0.4.0",
 ]
 dev = [
     "pytest>=7.0",
@@ -91,3 +94,4 @@ source = ["sm_aae"]
 [tool.coverage.report]
 show_missing = true
 fail_under = 90
+
