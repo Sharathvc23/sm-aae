@@ -200,6 +200,9 @@ class EvidenceCheck:
     reasons: tuple[str, ...] = field(default=())
     ref: EvidenceRef | None = None
 
+    def __bool__(self) -> bool:
+        return self.ok
+
 
 def verify_evidence(
     envelope: object,

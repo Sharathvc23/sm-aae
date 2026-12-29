@@ -54,6 +54,7 @@ from pq_support import (
 from sm_aae import (
     EVIDENCE_PARAMS_KEY,
     PQ_PARAMS_KEY,
+    EvidenceCheck,
     EvidenceRef,
     canonical_document,
     evidence_digest,
@@ -529,3 +530,8 @@ def test_the_digest_matches_the_shared_known_answer() -> None:
         '{"nested":{"a":"\u00e9","b":[1,2.5,null]},"outcome":"COMPLIANT","type":"locp-verdict/1"}'.encode()
     ).hexdigest()
     assert evidence_digest(document) == "sha256:" + expected
+
+
+def test_a_failed_check_is_false() -> None:
+    assert bool(EvidenceCheck(True)) is True
+    assert bool(EvidenceCheck(False, ("the nonce does not match",))) is False

@@ -29,6 +29,8 @@ All notable changes to this project are documented here. The format follows
   module, which is what the `pq` extra adds. Without it, `pq_available()` is
   `False`, a hybrid signature is reported `not-checked`, and `pq-required`
   rejects.
+- **`EvidenceCheck` is truthy only when `ok` is true**, like `VerifyResult`.
+  `if verify_evidence(...):` accepted a failed check before.
 
 ## [0.3.0] — 2026-12-09
 
