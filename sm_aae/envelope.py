@@ -78,11 +78,12 @@ _ACTION_FIELDS = frozenset({"verb", "resource", "params"})
 
 #: RFC 3339 §5.6 ``date-time``: full date, ``T``, full time with an optional
 #: fraction, then ``Z`` or a numeric offset. ``T`` and ``Z`` may be lower case
-#: (RFC 3339 §5.6, note). ASCII digits only. The offset's range (hours 00-23,
-#: minutes 00-59) is checked here, because ``datetime.fromisoformat`` accepts
-#: offset minutes 60-99 (``+05:60``) and turns them into a timedelta.
+#: (RFC 3339 §5.6, note). ASCII digits only. The hour (00-23) and the offset's
+#: range (hours 00-23, minutes 00-59) are checked here, because
+#: ``datetime.fromisoformat`` accepts offset minutes 60-99 (``+05:60``) and, from
+#: Python 3.14, reads ``24:00:00`` as the next midnight.
 _RFC3339 = re.compile(
-    r"[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?"
+    r"[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt](?:[01][0-9]|2[0-3]):[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?"
     r"(?:[Zz]|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])"
 )
 

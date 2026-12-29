@@ -29,6 +29,9 @@ All notable changes to this project are documented here. The format follows
   module, which is what the `pq` extra adds. Without it, `pq_available()` is
   `False`, a hybrid signature is reported `not-checked`, and `pq-required`
   rejects.
+- **Hour 24 is refused on every Python version.** From Python 3.14
+  `datetime.fromisoformat` reads `24:00:00` as the next midnight, so an
+  `issued_at` that RFC 3339 excludes was accepted there.
 - **`EvidenceCheck` is truthy only when `ok` is true**, like `VerifyResult`.
   `if verify_evidence(...):` accepted a failed check before.
 
